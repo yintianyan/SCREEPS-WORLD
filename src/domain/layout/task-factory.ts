@@ -475,6 +475,8 @@ export function createControllerLinkTask(
     options,
     linkRolePredicate(snapshot, "controller", ranges),
     ranges.controller,
+    // 平局贴近 controller container 供能点 — upgrader 站桩位与取能位同侧
+    snapshot.controllerContainer?.pos,
   );
   if (!adjacentPos) return undefined;
   // 密封守卫：link 是障碍结构。
@@ -757,6 +759,7 @@ function findAdjacentBuildable(
   options: ValidationOptions,
   predicate: (c: { x: number; y: number }) => boolean = () => true,
   searchRange = 1,
+  preferNear?: { x: number; y: number },
 ): { x: number; y: number; roomName: string } | undefined {
   const terrain = room.getTerrain();
   const occupiedSet = options.occupiedSet ?? buildOccupiedSet(snapshot, options.minerals);
@@ -777,11 +780,21 @@ function findAdjacentBuildable(
   if (candidates.length === 0) return undefined;
 
   // 优先返回距 center 更近且有相邻站立格的候选（近的优先，减少通勤）。
-  candidates.sort(
-    (a, b) =>
-      Math.max(Math.abs(a.x - center.x), Math.abs(a.y - center.y)) -
-      Math.max(Math.abs(b.x - center.x), Math.abs(b.y - center.y)),
-  );
+  // 同距平局：提供 preferNear（如 controller link 的 controller container 供能点）时
+  // 贴近该锚者胜出 — 纯扫描序的西北偏置会把 link 落进 wall 凹槽、远离 upgrader
+  // 供能/驻区（W5N8 实测：controller 缩在石窝，d=1 全墙，d=2 平局 (3,36) 先到先得）。
+  const chebToCenter = (c: { x: number; y: number }) =>
+    Math.max(Math.abs(c.x - center.x), Math.abs(c.y - center.y));
+  const chebToPrefer = preferNear
+    ? (c: { x: number; y: number }) =>
+        Math.max(Math.abs(c.x - preferNear.x), Math.abs(c.y - preferNear.y))
+    : undefined;
+  candidates.sort((a, b) => {
+    const d = chebToCenter(a) - chebToCenter(b);
+    if (d !== 0) return d;
+    if (chebToPrefer) return chebToPrefer(a) - chebToPrefer(b);
+    return 0;
+  });
   for (const c of candidates) {
     if (hasStandingTile(c.x, c.y, center.x, center.y, terrain)) {
       return { ...c, roomName: center.roomName };

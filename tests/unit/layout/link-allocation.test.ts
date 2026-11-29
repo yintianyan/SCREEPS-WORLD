@@ -719,3 +719,21 @@ describe("storage 角色半径：放置侧与分类侧单一真源", () => {
     });
   });
 });
+
+describe("Link 分配策略 — controller link 同距平局贴近供能点", () => {
+  it("preferNear(controller container) 生效：平局候选选贴近供能点者，不再西北偏置", () => {
+    const snap = snapshotAt(5);
+    // controller container 供能点放在 controller (40,10) 东侧
+    (snap as any).controllerContainer = { id: "cc1", pos: mockPos(43, 10) };
+    const room = roomWith();
+    const opts = optionsFor(snap);
+
+    const candidate = createControllerLinkTask(snap, room, opts);
+
+    // d=1 环全部平局：纯扫描序会取西北角 (39,9)（距 container Chebyshev 4）；
+    // 贴近供能点后应选 (41,9)（距 container Chebyshev 2，d=1 候选中最近）
+    expect(candidate).toBeDefined();
+    expect(candidate!.pos.x).toBe(41);
+    expect(candidate!.pos.y).toBe(9);
+  });
+});
