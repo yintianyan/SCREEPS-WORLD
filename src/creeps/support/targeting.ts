@@ -48,8 +48,26 @@ export function getRoomThreatsCached(room: Room): Creep[] {
   }).creeps;
 }
 
+/** 采矿角色集合（对齐 RolePolicy.isSourceWorker — sourceOccupancy 只统计它们）。
+ *  其余角色（upgrader/builder 等直采者）读 bindOccupancy：若直采者互相不可见，
+ *  拥挤迁移永不触发（W5N8 实测 4 只 upgrader 同绑 source 1，另一侧满仓闲置）。 */
+const MINING_ROLES = new Set(["harvester", "worker"]);
+
+/** 直采绑定者的占用表：采矿角色走 sourceOccupancy（编制信号表），其余角色走 bindOccupancy
+ *  （缺失时回退 sourceOccupancy — 旧测试快照/降级路径兼容）。 */
+function occupancyTableFor(creep: Creep, snapshot: RoomSnapshot): Map<string, number> {
+  if (MINING_ROLES.has(creep.memory.role)) {
+    return snapshot.sourceOccupancy as Map<string, number>;
+  }
+  return (
+    (snapshot.bindOccupancy as Map<string, number> | undefined) ??
+    (snapshot.sourceOccupancy as Map<string, number>)
+  );
+}
+
 /** 获取或分配 creep 的 source。将 sourceId 存入 memory。 */
 export function getSource(creep: Creep, snapshot: RoomSnapshot): Source | undefined {
+  const occ = occupancyTableFor(creep, snapshot);
   // 先尝试缓存的 source。
   if (creep.memory.sourceId) {
     const source = getObjectById(creep.memory.sourceId);
@@ -57,11 +75,11 @@ export function getSource(creep: Creep, snapshot: RoomSnapshot): Source | undefi
       // 拥挤检测：如果当前 source 占用超过公平份额，且存在更空闲的 source，则重分配。
       // 公平份额 = ceil(总占用 / source 数量)。例如 2 harvester + 2 source → 每个最多 1。
       if (snapshot.sources.length > 1) {
-        const myCount = snapshot.sourceOccupancy.get(source.id) ?? 0;
+        const myCount = occ.get(source.id) ?? 0;
         let totalOccupancy = 0;
         let minCount = Infinity;
         for (const s of snapshot.sources) {
-          const c = snapshot.sourceOccupancy.get(s.id) ?? 0;
+          const c = occ.get(s.id) ?? 0;
           totalOccupancy += c;
           if (c < minCount) minCount = c;
         }
@@ -71,14 +89,12 @@ export function getSource(creep: Creep, snapshot: RoomSnapshot): Source | undefi
           // 拥挤迁移：直接迁移到更空的 source + 同 tick 更新 occupancy。
           // 旧方案清除 sourceId 走重分配 → 同 tick 全员看到相同 occupancy → 全选同一 source
           // → 下一 tick 又拥挤 → sourceId 翻转 → creep 1 格范围内摇摆不前。
-          // cast 必要：类型 ReadonlyMap 但运行时是 Map（room-snapshot 每 tick 重建，无跨 tick 污染）。
-          const occMap = snapshot.sourceOccupancy as Map<string, number>;
           for (const s of snapshot.sources) {
-            const c = occMap.get(s.id) ?? 0;
+            const c = occ.get(s.id) ?? 0;
             if (c < myCount) {
               creep.memory.sourceId = s.id;
-              occMap.set(s.id, c + 1);
-              occMap.set(source.id, myCount - 1);
+              occ.set(s.id, c + 1);
+              occ.set(source.id, myCount - 1);
               return s;
             }
           }
@@ -96,13 +112,11 @@ export function getSource(creep: Creep, snapshot: RoomSnapshot): Source | undefi
   }
 
   // 使用快照数据分配占用最少的 source（无需全局扫描）。
-  // B-4 平局去偏置：sourceOccupancy 只统计采矿角色（harvester/worker），
-  // builder/upgrader 直采互相不可见 — 占用计数恒平局时旧实现的严格小于
-  // 比较永远选中 sources[0]，全员涌向同一 source 排队。
+  // B-4 平局去偏置：占用表按角色分表 — 采矿角色在 sourceOccupancy（只统计 harvester/worker，
+  // room-state 的 harvesterCount 直接对其求和，扩表会虚增采集编制、掩盖真实 bootstrap 信号）；
+  // 直采者（upgrader/builder）在 bindOccupancy，同表互见才能正确散布/迁移。
   // 以 creep 名哈希决定遍历起点：平局时各 creep 稳定散布到不同 source
   // （同一 creep 每 tick 起点一致，不抖动）；占用有差异时仍选最空者。
-  // 刻意不把非采矿角色计入占用表 — room-state 的 harvesterCount 直接对
-  // 占用表求和，扩表会虚增采集编制、掩盖真实 bootstrap 信号。
   let nameHash = 0;
   for (let i = 0; i < creep.name.length; i++) {
     nameHash = (nameHash * 31 + creep.name.charCodeAt(i)) | 0;
@@ -113,7 +127,7 @@ export function getSource(creep: Creep, snapshot: RoomSnapshot): Source | undefi
   let bestCount = Infinity;
   for (let i = 0; i < sourceCount; i++) {
     const source = snapshot.sources[(offset + i) % sourceCount]!;
-    const count = snapshot.sourceOccupancy.get(source.id) ?? 0;
+    const count = occ.get(source.id) ?? 0;
     if (count < bestCount) {
       bestCount = count;
       best = source;
@@ -123,7 +137,7 @@ export function getSource(creep: Creep, snapshot: RoomSnapshot): Source | undefi
   if (best) {
     creep.memory.sourceId = best.id;
     // 同 tick 内更新 occupancy 防止后续 creep 重复选择同一 source（与拥挤迁移同源）。
-    (snapshot.sourceOccupancy as Map<string, number>).set(best.id, bestCount + 1);
+    occ.set(best.id, bestCount + 1);
   }
   return best;
 }

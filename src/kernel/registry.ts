@@ -6,6 +6,7 @@ export type WorldModelBuilder = (
   globalSourceOccupancy?: ReadonlyMap<string, number>,
   globalCreepEnergy?: ReadonlyMap<string, number>,
   globalPendingHarvesters?: ReadonlyMap<string, number>,
+  globalBindOccupancy?: ReadonlyMap<string, number>,
 ) => RoomSnapshot;
 
 /** 显式注册可防止 import 顺序耦合，使扩展可审计。 */

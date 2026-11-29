@@ -121,6 +121,7 @@ export function buildRoomSnapshot(
   globalSourceOccupancy?: ReadonlyMap<string, number>,
   globalCreepEnergy?: ReadonlyMap<string, number>,
   globalPendingHarvesters?: ReadonlyMap<string, number>,
+  globalBindOccupancy?: ReadonlyMap<string, number>,
 ): RoomSnapshot {
   const staticParts = readStaticPartsCached(room);
   // 类型分组随 find 一同缓存（StaticParts）——缓存命中拍不再重跑 9 次 filter + 5 次 find。
@@ -226,8 +227,10 @@ export function buildRoomSnapshot(
 
   // 资源占用：使用 Kernel 预构建的全局映射，或本房独立构建。
   const sourceOccupancy = new Map<string, number>();
+  const bindOccupancy = new Map<string, number>();
   for (const source of sources) {
     sourceOccupancy.set(source.id, globalSourceOccupancy?.get(source.id as string) ?? 0);
+    bindOccupancy.set(source.id, globalBindOccupancy?.get(source.id as string) ?? 0);
   }
 
   // ── 预热移动模块的结构缓存（通过模块公开 API 写入，消除 as any 隐式耦合）──
@@ -324,6 +327,7 @@ export function buildRoomSnapshot(
     fillTargets,
     needsRecovery,
     sourceOccupancy,
+    bindOccupancy,
     pendingHarvesters: globalPendingHarvesters?.get(room.name) ?? 0,
     creepEnergy: globalCreepEnergy?.get(room.name) ?? 0,
     minerals,

@@ -2,7 +2,11 @@
 import type { ActionCandidate, ActionContext } from "../action-types";
 import { ACTION_RANGE_NEAR, runAction } from "./helpers";
 import { globalCache } from "../../../kernel/global-cache";
-import { findClosestContainerWithEnergy, findRichestContainer } from "../../support/targeting";
+import {
+  findClosestContainerWithEnergy,
+  findRichestContainer,
+  selectHaulSourceContainer,
+} from "../../support/targeting";
 import {
   computeControllerLinkTarget,
   findStorageLink,
@@ -39,7 +43,10 @@ export function withdrawRichestContainerEarly(): ActionCandidate<StructureContai
     name: "withdraw:richest-container-early",
     resolve: ac => {
       if (ac.snapshot.rcl >= 4) return undefined;
-      const best = findRichestContainer(ac.snapshot.containers);
+      // 散布选择（能量-距离+名字哈希平局打散）：纯最满会让全部直采 upgrader 涌向同一
+      // container/source（W5N8 实测 4 只围 source 1、source 2 满仓闲置）— 与 hauler 的
+      // selectHaulSourceContainer 同一手法（B-4 去偏置家族）。
+      const best = selectHaulSourceContainer(ac.creep, ac.snapshot.containers);
       if (!best || best.store.getUsedCapacity(RESOURCE_ENERGY) <= 0) return undefined;
       return best;
     },

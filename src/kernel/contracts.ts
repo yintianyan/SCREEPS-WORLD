@@ -188,8 +188,14 @@ export interface RoomSnapshot {
   )[];
   /** 当房间没有 spawn 或没有可采集的 creep 时为 true。 */
   readonly needsRecovery: boolean;
-  /** 每个.source ID 对应的已分配 creep 数量（用于免全局扫描的负载均衡）。 */
+  /** 每个.source ID 对应的已分配 creep 数量（用于免全局扫描的负载均衡）。
+   * 只统计采矿角色（isSourceWorker）— room-state 的 harvesterCount 直接对其求和。 */
   readonly sourceOccupancy: ReadonlyMap<string, number>;
+  /** 非采矿角色（upgrader/builder 等）的 sourceId 直采绑定占用 — 与 sourceOccupancy
+   *  分表：编制信号只看后者，拥挤迁移/分配对直采者看前者（直采者互相不可见时
+   *  迁移永不触发，W5N8 实测 4 只 upgrader 同绑一只 source）。可选 = 旧测试快照兼容，
+   *  缺失时 getSource 回退 sourceOccupancy。 */
+  readonly bindOccupancy?: ReadonlyMap<string, number>;
   /** 已存在但尚未计入 sourceOccupancy 的 harvester/worker 数量：
    * 已存活未分配 sourceId 的 + 孵化中的。Kernel 预构建，供 room-state 的
    * harvesterCount 使用，避免替换期间的假 bootstrap。 */

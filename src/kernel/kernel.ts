@@ -293,6 +293,10 @@ export class Kernel {
     // 预构建全局 source 占用映射，避免每房独立遍历 Game.creeps。
     // 仅统计实际采矿角色（harvester/worker）— 其他角色的 sourceId 仅用于 acquire 寻路，不占采矿位。
     const globalSourceOccupancy = new Map<string, number>();
+    // 非采矿角色（upgrader/builder 等）的 sourceId 直采绑定占用 — getSource 的拥挤
+    // 迁移/分配对直采者读此表互见（直采者互相不可见时迁移永不触发，W5N8 实测
+    // 4 只 upgrader 同绑一只 source）。与 globalSourceOccupancy 分表保编制信号纯净。
+    const globalBindOccupancy = new Map<string, number>();
     // 同时汇总每房 creep 身上携带的能量（按 memory.home 归属），
     // 供 room-state 的 reserve 计入在途能量，避免物流搬运造成危机信号抖动。
     const globalCreepEnergy = new Map<string, number>();
@@ -427,6 +431,14 @@ export class Kernel {
           y: creep.pos.y,
           energyCarried: creep.store?.getUsedCapacity(RESOURCE_ENERGY) ?? 0,
         });
+        // 直采绑定者（非采矿角色但持有 sourceId）计入 bindOccupancy — 必须在
+        // isSourceWorker 的 continue 之前，否则 upgrader/builder 永远进不了表。
+        if (roleDef && !roleDef.isSourceWorker) {
+          const bindSid = creep.memory.sourceId as string | undefined;
+          if (bindSid) {
+            globalBindOccupancy.set(bindSid, (globalBindOccupancy.get(bindSid) ?? 0) + 1);
+          }
+        }
         if (!roleDef?.isSourceWorker) continue;
         const sid = creep.memory.sourceId;
         if (sid) {
@@ -482,6 +494,7 @@ export class Kernel {
             globalSourceOccupancy,
             globalCreepEnergy,
             globalPendingHarvesters,
+            globalBindOccupancy,
           ),
         // 快照是 P0 级基础设施 — 构建失败通常是确定性代码 bug，非 critical
         // 会在连续 3 次失败后冷却 80 tick，该房对所有消费快照的系统/角色隐身。
