@@ -20,6 +20,7 @@ import { computeBoostSurplus } from "../../domain/industry/boost-stockpile";
 import {
   evaluateReactionPlan,
   planReactionChain,
+  needsReactionPlanRefresh,
   selectReactionTrios,
   LAB_REACTION_AMOUNT,
 } from "../../domain/industry/reactions";
@@ -82,6 +83,22 @@ function getIndustryMemory(roomName: string): IndustryMemory {
   if (!mem) return {};
   if (!mem.industry) mem.industry = {};
   return mem.industry as IndustryMemory;
+}
+
+function mirrorIndustryTarget(roomName: string, industry: IndustryMemory, tick: number): void {
+  if (!Memory.kernel) Memory.kernel = {};
+  const targets = (Memory.kernel.industryTargets ??= {});
+  if (!industry.reactionTarget) {
+    delete targets[roomName];
+    return;
+  }
+  targets[roomName] = {
+    target: industry.reactionTarget,
+    amount: industry.reactionAmount,
+    blockedReason: industry.blockedReason,
+    idleUntil: industry.idleUntil,
+    at: tick,
+  };
 }
 
 // ─── 库存收集 ───────────────────────────────────────────────
@@ -307,12 +324,15 @@ export const labSystem: System = {
       if (!room) continue;
 
       const industryMem = getIndustryMemory(snapshot.roomName);
+      mirrorIndustryTarget(snapshot.roomName, industryMem, ctx.tick);
 
       // 市场可用性 —— 有挂单才认为"买得到"。私服实测 market.orders=0，
       // 采购需求发布后永远无成交，必须走本地降级/blocked 路径而不是无限等待。
+      const marketCache = globalCache().marketOrderCache;
       const marketAvailable =
         typeof Game.market?.getAllOrders === "function" &&
-        Object.keys(Game.market?.orders ?? {}).length > 0;
+        marketCache !== undefined &&
+        Object.values(marketCache.orders).some(orders => orders.length > 0);
       if (marketAvailable && industryMem.blockedReason !== undefined) {
         delete industryMem.blockedReason;
       }
@@ -409,7 +429,7 @@ export const labSystem: System = {
           const idleTarget = industryMem.reactionTarget;
           if (
             idleTarget !== undefined &&
-            (!industryMem.reactionPlan || industryMem.reactionPlan.target !== idleTarget)
+            needsReactionPlanRefresh(industryMem.reactionPlan, idleTarget)
           ) {
             industryMem.reactionPlan =
               planReactionChain(idleTarget, industryMem.reactionAmount ?? 300, idleInventory) ??
@@ -631,10 +651,7 @@ export const labSystem: System = {
 
       if (industryMem.reactionTarget && industryMem.reactionAmount) {
         // 使用持久化的反应计划
-        if (
-          !industryMem.reactionPlan ||
-          industryMem.reactionPlan.target !== industryMem.reactionTarget
-        ) {
+        if (needsReactionPlanRefresh(industryMem.reactionPlan, industryMem.reactionTarget)) {
           industryMem.reactionPlan =
             planReactionChain(industryMem.reactionTarget, industryMem.reactionAmount, inventory) ??
             undefined;
@@ -745,6 +762,8 @@ export const labSystem: System = {
           }
         }
       }
+
+      mirrorIndustryTarget(snapshot.roomName, industryMem, ctx.tick);
 
       // 无可执行反应且无 boost 需求 → 进入休眠，等原料库存变化后再评估。
       // 500 tick ≈ 一个 tuning 评估窗口，对 boost 时效的影响可忽略；

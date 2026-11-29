@@ -260,6 +260,22 @@ describe("terminal-market — 采购侧账本", () => {
     expect(ledger.buyTried).toBe(0);
   });
 
+  it("市场无单后退避三个交易周期，不每轮空转查询", () => {
+    publish("U");
+    g().Game.market.getAllOrders = () => [];
+
+    expect(tryBuyDeficit(mockSnapshot(), terminal(), ctx())).toBe(false);
+    expect(globalCache().tradeLedger!.buyNoOrders).toBe(1);
+
+    g().Game.time = 5100;
+    expect(tryBuyDeficit(mockSnapshot(), terminal(), mockContext())).toBe(false);
+    expect(globalCache().tradeLedger!.buyNoOrders).toBe(1);
+
+    g().Game.time = 5601;
+    expect(tryBuyDeficit(mockSnapshot(), terminal(), mockContext())).toBe(false);
+    expect(globalCache().tradeLedger!.buyNoOrders).toBe(2);
+  });
+
   it("市场有卖单但价格超门禁 → buyNoMatch 计数，buyNoOrders 不增加", () => {
     publish("U");
     g().Game.market.getAllOrders = () => [

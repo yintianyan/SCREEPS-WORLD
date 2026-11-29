@@ -1552,9 +1552,10 @@ export const CONFIG = {
     /**
      * 出力联盟上限（多房协同）：单房扛整套编队 = 30k+ 能量 + 串行孵化 +
      * 单房 lab 喂料三重瓶颈；多房各出一份（splitShare 均摊），孵化并行、
-     * 负担分摊，编队集结更快。按路线距离就近取房，各自过路由/寿命/预算/闸门。
+     * 负担分摊，编队集结更快。按路线距离就近取房，各自过路由/寿命/预算/闸门；
+     * 三房联盟让核心房十 lab 池参与 heal 链，避免幼房 lab 被 attack 独占。
      */
-    maxSponsors: 2,
+    maxSponsors: 3,
     /**
      * 单任务预置 collector 上限。PB 摧毁后 power 在 ruin 里只留 10 tick
      * （引擎 RUIN_DECAY_STRUCTURES.powerBank=10），必须击破前到位、一次抢完。

@@ -221,6 +221,7 @@ function resourceBuyBucket(ledger: TradeLedger, resource: string): ResourceBuyBu
     lastAmount: 0,
     lastPrice: 0,
     lastOrderId: "",
+    retryAfter: 0,
   });
 }
 
@@ -343,6 +344,7 @@ export function tryBuyCrisisEnergy(snapshot: RoomSnapshot, terminal: StructureTe
 
   const storageEnergy = snapshot.storage?.store.getUsedCapacity(RESOURCE_ENERGY) ?? 0;
   const policy = getEnergyPolicyForStorage(snapshot.storage?.store);
+  if (storageEnergy >= policy.crisisBuyFloor) return false;
   const ledger = ensureTradeLedger(globalCache());
   for (let attempt = 0; attempt < 2; attempt++) {
     // 危机通道不吃 interval 缓存：最低价单在被查询与 deal 之间可能被抢。
@@ -497,7 +499,9 @@ export function tryBuyDeficit(
         fallback,
       );
       const maxPrice = Math.min(adjustMaxPrice(basePrice, demand.priority), fallback);
-      resourceBuyBucket(ledger, demand.resource).buyGatePrice = maxPrice;
+      const bucket = resourceBuyBucket(ledger, demand.resource);
+      bucket.buyGatePrice = maxPrice;
+      if (bucket.retryAfter > ctx.tick) continue;
 
       const orders =
         getCachedOrders(ORDER_SELL, demand.resource) ??
@@ -509,6 +513,7 @@ export function tryBuyDeficit(
         );
       if (orders.length === 0) {
         noteBuyNoOrders(ledger, snapshot.roomName, demand.resource, maxPrice);
+        bucket.retryAfter = ctx.tick + CONFIG.market.interval * 3;
         continue;
       }
       const best = pickBestSellOrder(orders, maxPrice);
@@ -562,7 +567,9 @@ export function tryBuyDeficit(
     CONFIG.market.buyPremium,
     fallback,
   );
-  resourceBuyBucket(ledger, target.mineral).buyGatePrice = maxPrice;
+  const bucket = resourceBuyBucket(ledger, target.mineral);
+  bucket.buyGatePrice = maxPrice;
+  if (bucket.retryAfter > ctx.tick) return false;
   if (maxPrice <= 0) return false;
 
   const orders =
@@ -575,6 +582,7 @@ export function tryBuyDeficit(
     );
   if (orders.length === 0) {
     noteBuyNoOrders(ledger, snapshot.roomName, target.mineral, maxPrice);
+    bucket.retryAfter = ctx.tick + CONFIG.market.interval * 3;
     return false;
   }
   const best = pickBestSellOrder(orders, maxPrice);

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { labSystem } from "../../../src/systems/room/lab-system";
 import { globalCache } from "../../../src/kernel/global-cache";
+import { systemPhase } from "../../../src/kernel/phase";
 import { mockSnapshot, mockStructure, resetGlobals } from "../../support/factories";
 
 /**
@@ -51,6 +52,31 @@ describe("lab-system 休眠期预装料需求表", () => {
     // 第一步 input1/input2 都应被预装（各 300，lab 全空）
     expect(table!.loads.some(l => l.resource === "U" && l.amount === 300)).toBe(true);
     expect(table!.loads.some(l => l.resource === "L" && l.amount === 300)).toBe(true);
+    expect((globalThis as any).Memory.kernel.industryTargets.W7N4.target).toBe("XGH2O");
+  });
+
+  it("旧计划缺 requiredAmount ⇒ 自动重建并镜像新目标", () => {
+    const tick = systemPhase("lab-manager", 50);
+    runLabSystem(tick, {
+      idleUntil: tick + 1000,
+      reactionTarget: "XGH2O",
+      reactionAmount: 300,
+      reactionPlan: {
+        target: "XGH2O",
+        targetAmount: 300,
+        steps: [{ input1: "X", input2: "GH2O", output: "XGH2O", amount: 300 }],
+      },
+    });
+
+    const industry = (globalThis as any).Memory.rooms.W7N4.industry;
+    expect(
+      industry.reactionPlan.steps.every((step: any) => typeof step.requiredAmount === "number"),
+    ).toBe(true);
+    expect((globalThis as any).Memory.kernel.industryTargets.W7N4).toMatchObject({
+      target: "XGH2O",
+      amount: 300,
+      at: tick,
+    });
   });
 
   it("首步产物已够时，休眠预装切到下一个未完成步骤", () => {

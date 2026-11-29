@@ -201,8 +201,9 @@ export function isPbBoostStockSufficient(
 }
 
 /**
- * PB 前馈目标（纯函数）：按指定化合物对逐个检查缺口。
- * 缺口顺序 attack → heal（无 DPS 再多奶也无用）。
+ * PB 前馈目标（纯函数）：按相对缺口最大的化合物优先。
+ * attack 已足半、heal 全缺时必须先补 heal，不能让 attack 继续占 lab；
+ * 两边相对缺口相同才保留 attack 优先（无 DPS 再多奶也无用）。
  */
 export function decidePbReactionTarget(
   inventory: Readonly<Record<string, number>>,
@@ -210,13 +211,14 @@ export function decidePbReactionTarget(
   needHealUnits: number,
   compounds: { attack: Compound; heal: Compound } = PB_SQUAD_COMPOUNDS,
 ): Compound | undefined {
-  if ((inventory[compounds.attack] ?? 0) < needAttackUnits) {
-    return compounds.attack;
-  }
-  if ((inventory[compounds.heal] ?? 0) < needHealUnits) {
-    return compounds.heal;
-  }
-  return undefined;
+  const attackNeed = Math.max(0, needAttackUnits);
+  const healNeed = Math.max(0, needHealUnits);
+  const attackDeficit = Math.max(0, attackNeed - (inventory[compounds.attack] ?? 0));
+  const healDeficit = Math.max(0, healNeed - (inventory[compounds.heal] ?? 0));
+  if (attackDeficit === 0 && healDeficit === 0) return undefined;
+  if (attackDeficit === 0) return compounds.heal;
+  if (healDeficit === 0) return compounds.attack;
+  return healDeficit / healNeed > attackDeficit / attackNeed ? compounds.heal : compounds.attack;
 }
 
 /** 请求生成的 creep 输入（body 为可选的最小结构 — 传入即按实际匹配部件数备料）。 */

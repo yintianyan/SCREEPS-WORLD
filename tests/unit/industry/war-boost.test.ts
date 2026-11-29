@@ -356,7 +356,11 @@ describe("decidePbReactionTarget — 前馈目标按任务需求逐化合物对�
 
   it("闭环断裂回归：war 统一目标 600 < PB 需求 1300/2020 时，PB 目标必须覆盖需求", () => {
     // 私服实证：前馈补到 war stockpile(600) 就停，闸门要 1300/2020 → 永久停滞。
-    expect(decidePbReactionTarget({ XUH2O: 600, XLHO2: 600 }, 1300, 2020)).toBe("XUH2O");
+    expect(decidePbReactionTarget({ XUH2O: 600, XLHO2: 600 }, 1300, 2020)).toBe("XLHO2");
+  });
+
+  it("attack 已足半、heal 全缺 ⇒ 先补 heal，不再继续堆 attack", () => {
+    expect(decidePbReactionTarget({ XUH2O: 600, XLHO2: 0 }, 1200, 1920)).toBe("XLHO2");
   });
 });
 

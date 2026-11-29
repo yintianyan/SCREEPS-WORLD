@@ -67,8 +67,10 @@ export interface ReactionStep {
   readonly input1: Compound;
   readonly input2: Compound;
   readonly output: Compound;
-  /** 本批次需要生产的数量。 */
+  /** 本批次需要生产的数量（增量）。 */
   readonly amount: number;
+  /** 下游对该产物的总需求（绝对量）；旧计划缺省时按 amount 回退。 */
+  readonly requiredAmount?: number;
 }
 
 /** 反应链规划结果。 */

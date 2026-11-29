@@ -645,6 +645,8 @@ function planForCandidate(
   const attackerBody = selectBody("attacker", capacity);
   const healerBody = selectBody("healer", capacity);
   const collectorBody = selectBody("pbCollector", capacity);
+  // candidate.until 是 observer 用 Game.time + ticksToDecay 写的绝对 PB 消失拍；
+  // pbBoostDemand.until 只是每次规划刷新的前馈 TTL，不能当任务窗口。
   const availableTicks = Math.min(
     CONFIG.powerFarm.missionTimeout,
     candidate.until !== undefined ? candidate.until - ctx.tick : CONFIG.powerFarm.missionTimeout,

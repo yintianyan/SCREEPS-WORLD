@@ -10,6 +10,8 @@ import { describe, expect, it } from "vitest";
 import {
   evaluateReactionPlan,
   getNextExecutableStep,
+  needsReactionPlanRefresh,
+  planReactionChain,
 } from "../../../src/domain/industry/reactions";
 import type { ReactionPlan } from "../../../src/domain/industry/types";
 
@@ -62,8 +64,8 @@ describe("evaluateReactionPlan — 三态而非一 null", () => {
  * `step.amount` 是 planReactionChain 按 `deficit = need − have` 算出的**增量**，
  * 而旧判据拿它跟"在手总量"比：G 目标 5,000、在手 4,500 ⇒ 增量 500，`4,500 ≥ 500`
  * 成立 ⇒ 当场宣布 complete ⇒ lab-system 清掉 reactionTarget ⇒ 差的 500 单位永远补不上。
- * 本轮只收窄终局那一步（用 plan.targetAmount）；中间产物仍按 step.amount 比 —— 改成
- * 绝对口径要动 Memory 里已冻结的计划，属迁移风险，登记为已知窄化。
+ * 旧计划没有 requiredAmount 时仍按 step.amount 回退；新计划会把下游总需求写入
+ * requiredAmount，lab-system 检测到旧计划后自动重建。
  */
 describe("evaluateReactionPlan — 终局步按目标总量判完成，不按增量", () => {
   const G_PLAN: ReactionPlan = {
@@ -100,5 +102,58 @@ describe("evaluateReactionPlan — 终局步按目标总量判完成，不按增
     const state = evaluateReactionPlan(multi, { GH2O: 200, X: 600 });
     expect(state.status).toBe("ready");
     if (state.status === "ready") expect(state.step.output).toBe("XGH2O");
+  });
+});
+
+describe("反应计划总需求字段 — 防止 labTender 往返期间计划回退", () => {
+  it("planReactionChain 持久化下游总需求，而不是只写增量", () => {
+    const result = planReactionChain("XGH2O", 300, {
+      XGH2O: 100,
+      GH2O: 100,
+      GH: 65,
+    });
+    expect(result).not.toBeNull();
+    const byOutput = Object.fromEntries(result!.steps.map(step => [step.output, step]));
+    expect(byOutput.GH).toMatchObject({ amount: 35, requiredAmount: 100 });
+    expect(byOutput.OH).toMatchObject({ amount: 100, requiredAmount: 100 });
+    expect(byOutput.GH2O).toMatchObject({ amount: 100, requiredAmount: 200 });
+    expect(byOutput.XGH2O).toMatchObject({ amount: 200, requiredAmount: 300 });
+  });
+
+  it("中游产物达到一批但低于下游总需求 ⇒ 继续生产，不回退", () => {
+    const multi: ReactionPlan = {
+      steps: [
+        { input1: "O", input2: "H", output: "OH", amount: 45, requiredAmount: 95 },
+        { input1: "GH", input2: "OH", output: "GH2O", amount: 95, requiredAmount: 195 },
+        { input1: "X", input2: "GH2O", output: "XGH2O", amount: 195, requiredAmount: 300 },
+      ],
+      target: "XGH2O",
+      targetAmount: 300,
+    };
+    const state = evaluateReactionPlan(multi, { O: 300, H: 300, OH: 50, GH: 65 });
+    expect(state.status).toBe("ready");
+    if (state.status === "ready") expect(state.step.output).toBe("OH");
+  });
+
+  it("旧计划缺 requiredAmount ⇒ 需要重建", () => {
+    const legacy: ReactionPlan = {
+      steps: [{ input1: "X", input2: "GH2O", output: "XGH2O", amount: 300 }],
+      target: "XGH2O",
+      targetAmount: 300,
+    };
+    expect(needsReactionPlanRefresh(legacy, "XGH2O")).toBe(true);
+    expect(needsReactionPlanRefresh(undefined, "XGH2O")).toBe(true);
+    expect(
+      needsReactionPlanRefresh(
+        {
+          steps: [
+            { input1: "X", input2: "GH2O", output: "XGH2O", amount: 300, requiredAmount: 300 },
+          ],
+          target: "XGH2O",
+          targetAmount: 300,
+        },
+        "XGH2O",
+      ),
+    ).toBe(false);
   });
 });

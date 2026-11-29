@@ -1176,6 +1176,18 @@ declare global {
      */
     threatRooms?: Record<string, number>;
 
+    /** lab-system 当前反应目标镜像（房 → 目标/数量/等待原因），供夜间巡检直读。 */
+    industryTargets?: Record<
+      string,
+      {
+        target: string;
+        amount?: number;
+        blockedReason?: string;
+        idleUntil?: number;
+        at: number;
+      }
+    >;
+
     /**
      * PB boost 需求留痕（sponsor → 需求 + deadline）：候选「数学可行但库存不足」
      * 时任务不开立，但需求写给 lab 前馈补产 — 前馈只认已开立任务会造成

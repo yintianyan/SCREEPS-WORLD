@@ -34,6 +34,8 @@ export interface ResourceBuyBucket {
   lastPrice: number;
   /** 最近一次该资源实际尝试的订单号。 */
   lastOrderId: string;
+  /** 市场无单后的退避到期 tick；期间不重复查询该资源。 */
+  retryAfter: number;
 }
 
 /** 最近一笔买入尝试的回执；资源品种与价格同源落盘，避免跨资源猜归因。 */
