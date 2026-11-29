@@ -784,6 +784,12 @@ export const labSystem: System = {
 
       // ── 3. Lab 分配 ──
       const labPlan = planLabs(snapshot, boostRequests, reactionStep);
+      if (reactionStep && !labPlan.reaction && boostRequests.length === 0) {
+        industryMem.blockedReason = "no-reaction-trio";
+        industryMem.idleUntil = ctx.tick + 500;
+        mirrorIndustryTarget(snapshot.roomName, industryMem, ctx.tick);
+        continue;
+      }
 
       // ── 3.2 发布搬运需求表 ──
       // lab 角色分配只有本系统知道 — 不发布需求表，supplyLabs 只能盲搬，

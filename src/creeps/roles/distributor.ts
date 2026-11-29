@@ -12,6 +12,7 @@ import {
   stockPowerSpawn,
   stockTerminalEnergy,
   supplyLabs,
+  terminalEnergyRescue,
   terminalExportLane,
   returnEnergyToStorage,
 } from "../engine/actions";
@@ -195,6 +196,8 @@ const policy: RolePolicy = {
   decisionInterval: 10,
   gate: distributorGate,
   acquire: [
+    // terminal 高储 + storage 低储：优先把已买能量搬进可分发库存。
+    terminalEnergyRescue(),
     // Phase 1：deliver 租约指定的取能源优先。
     withdrawAssignedSource(),
     // nuke 资产抢救（nuke 警报房才激活，常态零开销）：storage → terminal 搬运，
@@ -231,6 +234,8 @@ const policy: RolePolicy = {
   ],
 
   work: [
+    // 救援锁定的能量直存 storage，优先级高于普通填充与 lab 供料。
+    scored(terminalEnergyRescue(), () => 210),
     // Phase 1：deliver 租约指定的目标优先（目标满时 resolve 返回 undefined，自动回落）。
     scored(deliverAssignedTarget(), () => 140),
     // nuke 资产抢救（deposit 相）— 置顶理由同 acquire 链。

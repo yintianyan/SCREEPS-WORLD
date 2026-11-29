@@ -115,6 +115,8 @@ declare global {
     remoteContainerId?: Id<StructureContainer>;
     /** Distributor 水位分级档位（0-3），由 distributor gate 每 tick 按 storage 水位计算。 */
     distributorTier?: 0 | 1 | 2 | 3;
+    /** terminal→storage 救援已取能，锁定直到存入 storage。 */
+    terminalRescue?: boolean;
     /**
      * 效用仲裁状态（仅 arbitration:"utility" 的角色写）：
      * task=当前胜出候选名，since=该任务开始 tick，lastAt=上次完整评分 tick，

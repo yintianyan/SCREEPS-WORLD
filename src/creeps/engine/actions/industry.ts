@@ -1,6 +1,6 @@
 /** Industry actions — 矿物/化合物搬运（lab 供料、矿物回收）。 */
 import type { ActionCandidate } from "../action-types";
-import { ACTION_RANGE_NEAR, runAction } from "./helpers";
+import { ACTION_RANGE_NEAR, countedIntent, runAction } from "./helpers";
 import { CONFIG } from "../../../config";
 import { globalCache } from "../../../kernel/global-cache";
 import { getObjectById } from "../../support/obj-cache";
@@ -460,47 +460,77 @@ export function salvageStorageToTerminal(): ActionCandidate<SalvageTransferTarge
   };
 }
 
-/**
- * W7 止血修正（2026-08-01）：storage 饥饿时把 terminal 交易储备压缩回 storage。
+type TerminalRescueTarget =
+  | { phase: "withdraw"; source: StructureTerminal; amount: number }
+  | { phase: "deposit"; dest: StructureStorage };
 
- * terminal-manager 从不成交，富余期灌入的 10k 交易储备变死资本（W7N3/W7N4 实测恒 10150、storage=0），
- * 故改为与市场状态无关的「饥饿压缩」语义。
- * 规则（全满足才取）：storage 低于 20k（只有经济饥饿才动交易储备）；terminal 高于饥饿储备地板
- * （有市场留 2k 运费余量，无市场归零）；storage 与背包有余量。
- * 取能后由 hauler work 链 fillStorage 存入 storage（hauler 只禁从 storage 取能，terminal 不在此列）；
- * storage 恢复后 stockTerminalEnergy 按 energyTarget 回补——本动作只救急、不改变储备目标。
+/**
+ * terminal 高储 + storage 低储时的优先补水。
+ *
+ * 只搬 terminal 超过运营目标的部分，并锁定到存入 storage 为止，避免半载后
+ * 被普通任务改道、或反向被 nuke 抢救搬回 terminal。storage 达到运营地板即退出。
  */
-export function withdrawTerminalEnergy(): ActionCandidate<StructureTerminal> {
+export function terminalEnergyRescue(): ActionCandidate<TerminalRescueTarget> {
   return {
-    name: "withdraw:terminal-energy-rescue",
+    name: "haul:terminal-energy-rescue",
     resolve: ac => {
       const terminal = ac.snapshot.terminal;
       const storage = ac.snapshot.storage;
       if (!terminal || !storage) return undefined;
-      // 经济健康时不动交易储备（stockTerminalEnergy 负责回补）。
-      if (storage.store.getUsedCapacity(RESOURCE_ENERGY) >= CONFIG.market.storageEnergyFloor) {
+
+      const storageEnergy = storage.store.getUsedCapacity(RESOURCE_ENERGY);
+      if (storageEnergy >= CONFIG.market.storageEnergyFloor) {
+        delete ac.creep.memory.terminalRescue;
         return undefined;
       }
-      // 饥饿储备地板：有市场留运费余量，无市场归零（死资本全量排空）。
-      const marketAvailable = typeof Game.market?.getAllOrders === "function";
+      if ((ac.snapshot.incomingNukes?.length ?? 0) > 0) return undefined;
+
+      const carried = ac.creep.store.getUsedCapacity();
+      if (ac.creep.memory.terminalRescue) {
+        if (carried <= 0) {
+          delete ac.creep.memory.terminalRescue;
+          return undefined;
+        }
+        if (storage.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) return undefined;
+        return { phase: "deposit", dest: storage };
+      }
+      if (carried > 0) return undefined;
+
       const policy = getEnergyPolicyForStorage(storage.store);
-      const reserveFloor = marketAvailable ? policy.terminalReserveFloor : 0;
       const terminalEnergy = terminal.store.getUsedCapacity(RESOURCE_ENERGY);
-      if (terminalEnergy <= reserveFloor) return undefined;
-      if (storage.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) return undefined;
-      if (ac.creep.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) return undefined;
-      return terminal;
-    },
-    execute: (ac, terminal) => {
+      if (terminalEnergy <= policy.terminalEnergyTarget) return undefined;
       const amount = Math.min(
-        terminal.store.getUsedCapacity(RESOURCE_ENERGY),
         ac.creep.store.getFreeCapacity(RESOURCE_ENERGY),
+        terminalEnergy - policy.terminalEnergyTarget,
+        CONFIG.market.storageEnergyFloor - storageEnergy,
       );
-      const result = ac.creep.withdraw(terminal, RESOURCE_ENERGY, amount);
-      // 仅 NOT_IN_RANGE 触发移动（角色移动铁律）。ERR_NOT_ENOUGH_RESOURCES 等
-      // 瞬态失败静默——下 tick 重新 resolve，不切 idle 中断候选链。
-      if (result === ERR_NOT_IN_RANGE) {
-        moveToTarget(ac.creep, terminal);
+      if (amount <= 0) return undefined;
+      return { phase: "withdraw", source: terminal, amount };
+    },
+    execute: (ac, target) => {
+      if (target.phase === "deposit") {
+        const result = countedIntent("transfer", () =>
+          ac.creep.transfer(target.dest, RESOURCE_ENERGY),
+        );
+        if (result === ERR_NOT_IN_RANGE) {
+          moveToTarget(ac.creep, target.dest);
+        } else if (
+          result === OK ||
+          result === ERR_FULL ||
+          target.dest.store.getUsedCapacity(RESOURCE_ENERGY) >= CONFIG.market.storageEnergyFloor
+        ) {
+          delete ac.creep.memory.terminalRescue;
+        }
+        return;
+      }
+
+      const result = countedIntent("withdraw", () =>
+        ac.creep.withdraw(target.source, RESOURCE_ENERGY, target.amount),
+      );
+      if (result === OK) {
+        ac.creep.memory.terminalRescue = true;
+      } else if (result === ERR_NOT_IN_RANGE) {
+        moveToTarget(ac.creep, target.source);
       }
     },
   };

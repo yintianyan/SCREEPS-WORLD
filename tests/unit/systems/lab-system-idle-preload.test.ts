@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { labSystem } from "../../../src/systems/room/lab-system";
 import { globalCache } from "../../../src/kernel/global-cache";
 import { systemPhase } from "../../../src/kernel/phase";
-import { mockSnapshot, mockStructure, resetGlobals } from "../../support/factories";
+import { mockPos, mockSnapshot, mockStructure, resetGlobals } from "../../support/factories";
 
 /**
  * lab-system 休眠期必须持续发布「预装料」需求表。
@@ -23,9 +23,17 @@ describe("lab-system 休眠期预装料需求表", () => {
     tick: number,
     industry: Record<string, unknown>,
     terminalContents: Record<string, number> = {},
+    labPositions: Array<[number, number]> = [
+      [25, 25],
+      [25, 25],
+      [25, 25],
+    ],
   ): void {
     (globalThis as any).Memory.rooms.W7N4.industry = industry;
     const labs = [1, 2, 3].map(i => mockStructure("lab", { id: `lab${i}` }));
+    labs.forEach((lab, i) => {
+      lab.pos = mockPos(labPositions[i]![0], labPositions[i]![1]);
+    });
     const terminal = mockStructure("terminal", { id: "term1", energy: 10000, capacity: 300000 });
     Object.assign(terminal.store, terminalContents);
     const snap = mockSnapshot({ rcl: 7, labs: labs as never, terminal: terminal as never });
@@ -133,6 +141,43 @@ describe("lab-system 休眠期预装料需求表", () => {
   it("idle 分支无 reactionPlan ⇒ 不发布空表（不制造幽灵搬运需求）", () => {
     runLabSystem(1000, { idleUntil: 2000 });
     expect(globalCache().labDemands?.byRoom.W7N4).toBeUndefined();
+  });
+
+  it("反应步骤就绪但 lab 几何无合法三元组 ⇒ 明确 blocked，不发幽灵搬运需求", () => {
+    (globalThis as any).Memory.rooms.W7N4.labActive = true;
+    runLabSystem(
+      1000,
+      {
+        reactionTarget: "XUH2O",
+        reactionAmount: 300,
+        reactionPlan: {
+          target: "XUH2O",
+          targetAmount: 300,
+          steps: [
+            {
+              input1: "X",
+              input2: "UH2O",
+              output: "XUH2O",
+              amount: 300,
+              requiredAmount: 300,
+            },
+          ],
+        },
+      },
+      { X: 300, UH2O: 300 },
+      [
+        [29, 22],
+        [29, 24],
+        [29, 14],
+      ],
+    );
+
+    expect((globalThis as any).Memory.rooms.W7N4.industry.blockedReason).toBe("no-reaction-trio");
+    expect((globalThis as any).Memory.rooms.W7N4.industry.idleUntil).toBe(1500);
+    expect(globalCache().labDemands?.byRoom.W7N4).toBeUndefined();
+    expect((globalThis as any).Memory.kernel.industryTargets.W7N4.blockedReason).toBe(
+      "no-reaction-trio",
+    );
   });
 
   it("非 idle 分支且反应缺料 ⇒ 进入休眠前不丢已有表（表由后续 tick 补齐）", () => {

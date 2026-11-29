@@ -11,7 +11,7 @@ import {
   lootRemains,
   pickupDroppedEnergy,
   supplyLabs,
-  withdrawTerminalEnergy,
+  terminalEnergyRescue,
   withdrawCapped,
   withdrawStorageLink,
 } from "../engine/actions";
@@ -190,10 +190,8 @@ const policy: RolePolicy = {
     //    阈值（lootThreshold）挡住零头，只有值得专程的大额遗留才插队；捡满卸货后下一趟回任务 container。
     lootRemains(CONFIG.economy.lootThreshold),
     pickupDroppedEnergy(CONFIG.economy.lootThreshold),
-    // 1.5 W7 止血：无市场时 terminal 死能量回流 storage。必须排在衰减资源之后
-    //    （terminal 能量不衰减，不抢坟墓/掉落堆的抢救窗口）；排在 assignment 之前（否则任务源
-    //    命中后本动作永不触发）。有市场时完全惰性 — terminal 能量是交易运费储备，不得挪用。
-    withdrawTerminalEnergy(),
+    // terminal 高储 + storage 低储：锁定补水，优先于普通任务与 container 取能。
+    terminalEnergyRescue(),
     // 2. assignment 指定的 container（任务驱动，定向搬运）。
     withdrawAssignmentContainer(),
     // 3. 回退到最满 container —— 主取能源。必须排在零头拾取之前：container 满溢时 harvester
@@ -215,6 +213,8 @@ const policy: RolePolicy = {
   ],
 
   work: [
+    // 救援锁定的能量直存 storage，绕过普通 fillStorage 的让位与评分。
+    scored(terminalEnergyRescue(), () => 210),
     // 倒已携带矿物（高价值资源不滞留）；仅 deposit 相——取矿补仓见下方 haulMineralTopUp。
     scored(haulMineralsToStorage(), () => 140),
     // RCL4+: 优先填充 storage（distributor 从 storage 分发）；RCL1-3 无 storage → fallthrough。

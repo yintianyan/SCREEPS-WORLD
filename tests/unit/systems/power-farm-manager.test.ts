@@ -17,7 +17,11 @@ function makeContext(tick: number): any {
     roomName: HOME,
     energyCapacityAvailable: 3900,
     spawns: [{}, {}, {}],
-    labs: [],
+    labs: [
+      { id: "lab-a", pos: { x: 25, y: 25 }, store: {} },
+      { id: "lab-b", pos: { x: 26, y: 25 }, store: {} },
+      { id: "lab-c", pos: { x: 27, y: 25 }, store: {} },
+    ],
     terminal: undefined,
     factory: undefined,
     storage: {
@@ -149,6 +153,48 @@ describe("power-farm-manager — 任务生命周期（多任务并行）", () =>
     ctx.getSnapshot().storage.store.XLHO2 = 0;
     powerFarmManagerSystem.run(ctx);
 
+    expect((globalThis as any).Memory.kernel.powerFarmMissions ?? []).toHaveLength(0);
+  });
+
+  it("boost 需求只分给有合法反应三元组的 sponsor", () => {
+    seedIntel(1000);
+    const base = makeContext(1500);
+    const good = base.getSnapshot();
+    good.storage.store.XUH2O = 0;
+    good.storage.store.XLHO2 = 0;
+    const bad = {
+      ...good,
+      roomName: "W8N4",
+      labs: [
+        { id: "bad-a", pos: { x: 29, y: 22 }, store: {} },
+        { id: "bad-b", pos: { x: 29, y: 24 }, store: {} },
+        { id: "bad-c", pos: { x: 29, y: 14 }, store: {} },
+      ],
+    };
+    const ctx = {
+      ...base,
+      getSnapshot: vi.fn((name: string) =>
+        name === HOME ? good : name === bad.roomName ? bad : undefined,
+      ),
+      snapshots: vi.fn(function* () {
+        yield good;
+        yield bad;
+      }),
+    };
+    (globalThis as any).Memory.kernel.pbBoostDemand = {
+      [bad.roomName]: {
+        attackUnits: 450,
+        healUnits: 675,
+        until: 2000,
+        compounds: { attack: "XUH2O", heal: "XLHO2" },
+      },
+    };
+
+    powerFarmManagerSystem.run(ctx);
+
+    const demand = (globalThis as any).Memory.kernel.pbBoostDemand;
+    expect(demand?.[HOME]).toMatchObject({ attackUnits: 900, healUnits: 1440 });
+    expect(demand?.[bad.roomName]).toBeUndefined();
     expect((globalThis as any).Memory.kernel.powerFarmMissions ?? []).toHaveLength(0);
   });
 

@@ -1353,10 +1353,11 @@ export const CONFIG = {
      */
     buyFreeCapacityFloor: 50000,
     /**
-     * 运营危机地板（storage 能量低于此值）：只用于 factory 危机回收 / terminal 急救抽能，
-     * 不是战略储备线。战略闸统一走 CONFIG.energy.policyRatios × storageCapacity。
+     * 运营危机地板（storage 能量低于此值）：factory 危机回收 / terminal 急救抽能，
+     * 以及 terminal 高储时的优先补水。不是战略储备线；战略闸统一走
+     * CONFIG.energy.policyRatios × storageCapacity。
      */
-    storageEnergyFloor: 20000,
+    storageEnergyFloor: 25000,
     /** credits 低于此值暂停买入（保留应急余额）。 */
     creditFloor: 100,
     /** battery 兆底卖出价 — battery 是满仓溢能的压缩资产（1 battery ≈ 12 能量），

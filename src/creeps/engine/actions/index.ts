@@ -49,7 +49,7 @@ export {
   stockFactoryEnergy,
   stockFactoryBattery,
   stockFactoryComponents,
-  withdrawTerminalEnergy,
+  terminalEnergyRescue,
   reclaimFactoryOutput,
   stockPowerSpawn,
   stockNuker,

@@ -1,6 +1,8 @@
-/** withdrawTerminalEnergy 饥饿压缩测试（W7 止血修正）。 */
-import { describe, expect, it, beforeEach, type vi } from "vitest";
-import { withdrawTerminalEnergy } from "../../../src/creeps/engine/actions/industry";
+/** terminal 高储 + storage 低储的优先补水测试。 */
+import { beforeEach, describe, expect, it } from "vitest";
+import { CONFIG } from "../../../src/config";
+import { terminalEnergyRescue } from "../../../src/creeps/engine/actions/industry";
+import { distributorRole } from "../../../src/creeps/roles/distributor";
 import { haulerRole } from "../../../src/creeps/roles/hauler";
 import {
   mockContext,
@@ -10,102 +12,133 @@ import {
   resetGlobals,
 } from "../../support/factories";
 
-describe("withdrawTerminalEnergy — 无市场死能量回流（W7 止血）", () => {
+describe("terminalEnergyRescue", () => {
   beforeEach(() => {
     resetGlobals();
   });
 
-  function makeAc(opts: { terminalEnergy?: number; storageEnergy?: number } = {}) {
-    const { terminalEnergy = 10400, storageEnergy = 0 } = opts;
+  function makeAc(
+    opts: {
+      terminalEnergy?: number;
+      storageEnergy?: number;
+      used?: number;
+      incomingNukes?: any[];
+    } = {},
+  ) {
+    const { terminalEnergy = 122_000, storageEnergy = 24_999, used = 0, incomingNukes } = opts;
     const storage = mockStructure("storage", {
       id: "st",
       energy: storageEnergy,
-      capacity: 1000000,
+      capacity: 1_000_000,
     });
     const terminal = mockStructure("terminal", {
       id: "tm",
       energy: terminalEnergy,
-      capacity: 1000000,
+      capacity: 300_000,
     });
-    const snap = mockSnapshot({ storage, terminal });
-    const creep = mockCreep({ role: "hauler", used: 0, capacity: 300 });
+    const snap = mockSnapshot({ storage, terminal, incomingNukes });
+    const creep = mockCreep({ role: "hauler", used, capacity: 300 });
     const ctx = mockContext(snap);
     return {
       ac: { creep, snapshot: snap, assignment: undefined, budget: ctx.budget, ctx },
       terminal,
       storage,
       creep,
+      snap,
     };
   }
 
-  it("storage 枯竭 + terminal 有能量 → resolve 返回 terminal（取能相）", () => {
+  it("storage 低于运营地板且 terminal 高于运营目标 → 取刚好补到地板的量", () => {
     const { ac } = makeAc();
-    expect(withdrawTerminalEnergy().resolve!(ac)).toBeDefined();
-  });
-
-  it("storage 已有能量但低于地板（如 5k）→ 仍触发（饥饿压缩）", () => {
-    const { ac } = makeAc({ storageEnergy: 5000 });
-    expect(withdrawTerminalEnergy().resolve!(ac)).toBeDefined();
-  });
-
-  it("storage 高于地板（20k）→ 不触发（保留交易储备）", () => {
-    const { ac } = makeAc({ storageEnergy: 30000 });
-    expect(withdrawTerminalEnergy().resolve!(ac)).toBeUndefined();
-  });
-
-  it("storage 无剩余容量 → 不触发", () => {
-    const { ac } = makeAc({ storageEnergy: 1000000 });
-    expect(withdrawTerminalEnergy().resolve!(ac)).toBeUndefined();
-  });
-
-  it("terminal 无能量 → 不触发", () => {
-    const { ac } = makeAc({ terminalEnergy: 0 });
-    expect(withdrawTerminalEnergy().resolve!(ac)).toBeUndefined();
-  });
-
-  it("有市场：terminal 高于 2k 地板 → 触发（只留运费余量）", () => {
-    (globalThis as any).Game.market = { getAllOrders: () => [], credits: 0 };
-    const { ac } = makeAc({ terminalEnergy: 10400 });
-    expect(withdrawTerminalEnergy().resolve!(ac)).toBeDefined();
-  });
-
-  it("有市场：terminal 已压到地板（≤2k）→ 不触发", () => {
-    (globalThis as any).Game.market = { getAllOrders: () => [], credits: 0 };
-    const { ac } = makeAc({ terminalEnergy: 2000 });
-    expect(withdrawTerminalEnergy().resolve!(ac)).toBeUndefined();
-  });
-
-  it("execute：在范围内 → withdraw 调用；超范围 → 只触发移动", () => {
-    const { ac, terminal, creep } = makeAc();
-    const action = withdrawTerminalEnergy();
-    // 默认 mockPos.getRangeTo 返回 1 → 直接 withdraw。
-    action.execute!(ac, terminal);
-    expect(creep.withdraw).toHaveBeenCalledWith(terminal, RESOURCE_ENERGY, 300);
-
-    // NOT_IN_RANGE → 触发 moveToTarget（移动铁律：仅主动作失败才移动）。
-    // traffic 关闭（测试默认）时 registerMove 直通 creep.move。
-    (creep.withdraw as ReturnType<typeof vi.fn>).mockReturnValueOnce(ERR_NOT_IN_RANGE);
-    action.execute!(ac, terminal);
-    expect(creep.move).toHaveBeenCalled();
-  });
-});
-
-describe("hauler 角色接线 — terminal 救援参与 acquire 链", () => {
-  it("storage 饥饿 + terminal 有能量 → hauler 从 terminal 取能", () => {
-    const storage = mockStructure("storage", { id: "st", energy: 0, capacity: 1000000 });
-    const terminal = mockStructure("terminal", { id: "tm", energy: 10400, capacity: 1000000 });
-    const snap = mockSnapshot({ storage, terminal });
-    const creep = mockCreep({
-      name: "hauler_1",
-      role: "hauler",
-      used: 0,
-      capacity: 300,
-      mode: "acquire",
+    expect(terminalEnergyRescue().resolve!(ac)).toEqual({
+      phase: "withdraw",
+      source: ac.snapshot.terminal,
+      amount: 1,
     });
-    const ctx = mockContext(snap);
+  });
 
-    haulerRole.run(creep, ctx);
+  it("storage 达到运营地板 → 不触发", () => {
+    const { ac } = makeAc({ storageEnergy: CONFIG.market.storageEnergyFloor });
+    expect(terminalEnergyRescue().resolve!(ac)).toBeUndefined();
+  });
 
+  it("terminal 达到运营目标 → 不触发", () => {
+    const { ac } = makeAc({ terminalEnergy: 25_000 });
+    expect(terminalEnergyRescue().resolve!(ac)).toBeUndefined();
+  });
+
+  it("取能成功后锁定，半载也直存 storage 而不是继续取能", () => {
+    const { ac, terminal, storage, creep } = makeAc({ storageEnergy: 20_000 });
+    const action = terminalEnergyRescue();
+    const target = action.resolve!(ac) as { phase: "withdraw"; source: any; amount: number };
+    expect(target.amount).toBe(300);
+
+    action.execute!(ac, target);
     expect(creep.withdraw).toHaveBeenCalledWith(terminal, "energy", 300);
+    expect(creep.memory.terminalRescue).toBe(true);
+
+    creep.store.getUsedCapacity.mockReturnValue(300);
+    expect(action.resolve!(ac)).toEqual({ phase: "deposit", dest: storage });
+    action.execute!(ac, { phase: "deposit", dest: storage });
+    expect(creep.transfer).toHaveBeenCalledWith(storage, "energy");
+    expect(creep.memory.terminalRescue).toBeUndefined();
+  });
+
+  it("nuke 抢救期间不反向抽 terminal", () => {
+    const { ac } = makeAc({ incomingNukes: [{ roomName: "W7N4", timeToHit: 1000 }] });
+    expect(terminalEnergyRescue().resolve!(ac)).toBeUndefined();
+  });
+
+  it("hauler 与 distributor 都接入取能链", () => {
+    for (const role of [haulerRole, distributorRole]) {
+      const storage = mockStructure("storage", {
+        id: `st-${role.name}`,
+        energy: 20_000,
+        capacity: 1_000_000,
+      });
+      const terminal = mockStructure("terminal", {
+        id: `tm-${role.name}`,
+        energy: 122_000,
+        capacity: 300_000,
+      });
+      const snap = mockSnapshot({ storage, terminal, fillTargets: [] });
+      const creep = mockCreep({
+        name: `${role.name}_1`,
+        role: role.name,
+        used: 0,
+        capacity: 300,
+        mode: "acquire",
+      });
+      role.run(creep, mockContext(snap));
+      expect(creep.withdraw).toHaveBeenCalledWith(terminal, "energy", 300);
+    }
+  });
+
+  it("救援锁定负载在 work 链优先直存 storage", () => {
+    for (const role of [haulerRole, distributorRole]) {
+      const storage = mockStructure("storage", {
+        id: `st-${role.name}`,
+        energy: 5_000,
+        capacity: 1_000_000,
+      });
+      const terminal = mockStructure("terminal", {
+        id: `tm-${role.name}`,
+        energy: 122_000,
+        capacity: 300_000,
+      });
+      const spawn = mockStructure("spawn", { id: `sp-${role.name}`, energy: 0, capacity: 300 });
+      const snap = mockSnapshot({ storage, terminal, fillTargets: [spawn] });
+      const creep = mockCreep({
+        name: `${role.name}_1`,
+        role: role.name,
+        used: 80,
+        capacity: 300,
+        mode: "work",
+      });
+      creep.memory.terminalRescue = true;
+      role.run(creep, mockContext(snap));
+      expect(creep.transfer).toHaveBeenCalledWith(storage, "energy");
+      expect(creep.memory.terminalRescue).toBeUndefined();
+    }
   });
 });

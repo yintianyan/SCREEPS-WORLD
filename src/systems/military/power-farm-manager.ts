@@ -5,7 +5,7 @@
 import { recordTyped } from "../../kernel/event-log";
 import { CONFIG } from "../../config";
 import { bodyCost, selectBody } from "../../config/bodies";
-import type { Priority, System, TickContext } from "../../kernel/contracts";
+import type { Priority, RoomSnapshot, System, TickContext } from "../../kernel/contracts";
 import type { Compound } from "../../domain/industry/types";
 import { EventKind } from "../../kernel/event-log";
 import {
@@ -26,6 +26,7 @@ import {
   type PbBoostTierChoice,
 } from "../../domain/industry/boost";
 import { collectFullInventory } from "../../domain/industry/inventory";
+import { selectReactionTrios } from "../../domain/industry/reactions";
 import { decideHealerCount } from "../../domain/war/planning";
 import { roomLinearDistance } from "../../domain/remote/targeting";
 import {
@@ -67,6 +68,15 @@ const CARRY_PER_PART = 50;
 
 /** creep 寿命（引擎 CREEP_LIFE_TIME=1500；highway 无 renew，战斗编队无法续命）。 */
 const CREEP_LIFETIME_TICKS = 1500;
+
+/** 至少一座合法反应三元组，才具备本地补 boost 的能力。 */
+function hasReactionLabTrio(snapshot: RoomSnapshot | undefined): boolean {
+  if (!snapshot || snapshot.rcl < 6 || snapshot.labs.length < 3) return false;
+  return (
+    selectReactionTrios(snapshot.labs.map(lab => ({ id: lab.id, x: lab.pos.x, y: lab.pos.y })))
+      .length > 0
+  );
+}
 
 export const powerFarmManagerSystem: System = {
   name: "power-farm-manager",
@@ -458,7 +468,7 @@ function startFarmIfWorth(
       }
     }
     coalition.sort((a, b) => a.distance - b.distance);
-    const chosen = coalition.slice(0, CONFIG.powerFarm.maxSponsors);
+    let chosen = coalition.slice(0, CONFIG.powerFarm.maxSponsors);
     if (chosen.length === 0) {
       log.info(
         "power-farm-manager",
@@ -471,7 +481,7 @@ function startFarmIfWorth(
     // 规避驻守房会把路线拉长，Chebyshev 7 的目标正交 11 房，creep 寿命根本不够
     // 用（私服实测：11 房路线 + hold 等料把编队烧到寿终）。寿命账本是精确门，
     // 本闸是同口径的显式上限，两者任一不过都不出击。
-    const planDistance = Math.max(...chosen.map(c => c.distance));
+    let planDistance = Math.max(...chosen.map(c => c.distance));
     if (planDistance > CONFIG.powerFarm.maxRange) {
       log.info(
         "power-farm-manager",
@@ -480,14 +490,40 @@ function startFarmIfWorth(
       continue;
     }
 
-    const planned = planForCandidate(ctx, candidate, planDistance);
+    let planned = planForCandidate(ctx, candidate, planDistance);
+    if (planned.boostPlanned || planned.boostDemand) {
+      // boost 任务每个 sponsor 都要本地补产自己那份化合物；没有合法反应三元组的
+      // 房间（如 W39S55 三 lab 分散）不能占联盟名额，否则需求永远落空。
+      const capable = chosen.filter(member => hasReactionLabTrio(ctx.getSnapshot(member.room)));
+      if (capable.length !== chosen.length) {
+        if (capable.length === 0) {
+          log.info(
+            "power-farm-manager",
+            `power-farm: skip →${candidate.roomName} (boost-lab: no reaction trio)`,
+          );
+          continue;
+        }
+        chosen = capable;
+        planDistance = Math.max(...chosen.map(c => c.distance));
+        if (planDistance > CONFIG.powerFarm.maxRange) {
+          log.info(
+            "power-farm-manager",
+            `power-farm: skip →${candidate.roomName} (range:${planDistance}>${CONFIG.powerFarm.maxRange})`,
+          );
+          continue;
+        }
+        planned = planForCandidate(ctx, candidate, planDistance);
+      }
+    }
     if (planned.boostDemand) {
       // 数学可行但库存不足：需求留痕给 lab 前馈（deadline 内补产，逐 sponsor
       // 按份额拆）— 本轮不开任务，裸 body 口径满足不了窗口，硬开就是送编队。
       if (!Memory.kernel) Memory.kernel = {};
       const demand: NonNullable<KernelMemory["pbBoostDemand"]> = {};
       for (const [roomName, entry] of Object.entries(Memory.kernel.pbBoostDemand ?? {})) {
-        if (entry.until > ctx.tick) demand[roomName] = entry;
+        if (entry.until > ctx.tick && hasReactionLabTrio(ctx.getSnapshot(roomName))) {
+          demand[roomName] = entry;
+        }
       }
       chosen.forEach((member, i) => {
         demand[member.room] = {

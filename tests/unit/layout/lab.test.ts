@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { selectReactionTrio, type LabPos } from "../../../src/domain/industry/reactions";
+import {
+  selectReactionTrio,
+  selectReactionTrios,
+  type LabPos,
+} from "../../../src/domain/industry/reactions";
 
 function lab(id: string, x: number, y: number): LabPos {
   return { id, x, y };
@@ -47,5 +51,11 @@ describe("Lab 相邻校验 — selectReactionTrio", () => {
     // 唯一能凑齐两个相邻 input 的 output 是 hub。
     expect(trio!.output).toBe("hub");
     expect(new Set([trio!.input1, trio!.input2])).toEqual(new Set(["a", "b"]));
+  });
+
+  it("W39S55 现行三 lab 布局：两两相邻不足以组成反应三元组", () => {
+    const labs = [lab("a", 29, 22), lab("b", 29, 24), lab("c", 29, 14)];
+    expect(selectReactionTrio(labs)).toBeUndefined();
+    expect(selectReactionTrios(labs)).toEqual([]);
   });
 });

@@ -344,7 +344,11 @@ export function tryBuyCrisisEnergy(snapshot: RoomSnapshot, terminal: StructureTe
 
   const storageEnergy = snapshot.storage?.store.getUsedCapacity(RESOURCE_ENERGY) ?? 0;
   const policy = getEnergyPolicyForStorage(snapshot.storage?.store);
-  if (storageEnergy >= policy.crisisBuyFloor) return false;
+  const terminalEnergy = terminal.store.getUsedCapacity(RESOURCE_ENERGY);
+  // terminal 已有现货先回流 storage；只把超过运费储备的部分计入危机购买口径，
+  // 否则 storage 低而 terminal 堆到十万级时仍会继续买，制造新的堰塞湖。
+  const effectiveEnergy = storageEnergy + Math.max(0, terminalEnergy - policy.terminalReserveFloor);
+  if (effectiveEnergy >= policy.crisisBuyFloor) return false;
   const ledger = ensureTradeLedger(globalCache());
   for (let attempt = 0; attempt < 2; attempt++) {
     // 危机通道不吃 interval 缓存：最低价单在被查询与 deal 之间可能被抢。
@@ -371,7 +375,7 @@ export function tryBuyCrisisEnergy(snapshot: RoomSnapshot, terminal: StructureTe
     );
     const affordable = Math.floor((Game.market.credits - CONFIG.market.creditFloor) / maxPrice);
     const deficitAmount = energyBuyAmount(
-      storageEnergy,
+      effectiveEnergy,
       policy.crisisBuyFloor,
       CONFIG.market.maxDealAmount,
       affordable,

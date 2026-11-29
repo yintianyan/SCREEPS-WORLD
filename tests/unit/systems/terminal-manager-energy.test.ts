@@ -324,16 +324,43 @@ describe("terminal-manager — 能量市场交易", () => {
     expect(globalCache().tradeLedger).toBeUndefined();
   });
 
+  it("terminal 已有足够可用能量 → storage 低也不继续买", () => {
+    const getAllOrders = vi.fn(() => energySellOrders(18.44));
+    setupMarket({ getAllOrders, credits: 1_000_000 });
+    const room = roomSnapshot({
+      roomName: "W7N4",
+      storageEnergy: 20_000,
+      terminal: terminalMock({ energy: 122_000 }),
+    });
+
+    expect(tryBuyCrisisEnergy(room, room.terminal)).toBe(false);
+    expect(getAllOrders).not.toHaveBeenCalled();
+    expect(globalCache().tradeLedger).toBeUndefined();
+  });
+
+  it("terminal 可用盈余计入危机缺口 → 只买剩余差额", () => {
+    const getAllOrders = vi.fn(() => energySellOrders(1));
+    setupMarket({ getAllOrders, credits: 1_000_000 });
+    const room = roomSnapshot({
+      roomName: "W7N4",
+      storageEnergy: 20_000,
+      terminal: terminalMock({ energy: 84_000 }),
+    });
+
+    expect(tryBuyCrisisEnergy(room, room.terminal)).toBe(true);
+    expect((globalThis as any).Game.market.deal).toHaveBeenCalledWith("sell1", 1000, "W7N4");
+  });
+
   it("危机买能量：缺口/单笔上限/可负担量三重约束 + deal 成交", () => {
     const getAllOrders = resourceAwareOrders({ energy: energySellOrders(0.04) });
     setupMarket({ getAllOrders, credits: 500 });
     const room = roomSnapshot({
       roomName: "W7N4",
       storageEnergy: getEnergyPolicy(1_000_000).crisisBuyFloor - 2000, // 缺口 2000
-      terminal: terminalMock({ energy: 10000 }),
+      terminal: terminalMock({ energy: 5000 }), // 仅留运费储备，不计入有效能量
     });
 
-    terminalManagerSystem.run(makeContext([room]));
+    expect(tryBuyCrisisEnergy(room, room.terminal)).toBe(true);
 
     // affordable = floor((500-100)/dynamicCap)，dynamicCap=min(35, 0.04×1.5)=0.06；
     // amount = min(缺口 2000, 单笔上限 maxDealAmount, affordable) = 2000。
