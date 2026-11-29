@@ -55,6 +55,35 @@ describe("lab-system 休眠期预装料需求表", () => {
     expect((globalThis as any).Memory.kernel.industryTargets.W7N4.target).toBe("XGH2O");
   });
 
+  it("休眠中原料已齐 ⇒ 立即退出休眠并执行反应", () => {
+    (globalThis as any).Memory.rooms.W7N4.labActive = true;
+    runLabSystem(
+      1000,
+      {
+        idleUntil: 2000,
+        reactionTarget: "XGH2O",
+        reactionAmount: 300,
+        reactionPlan: {
+          target: "XGH2O",
+          targetAmount: 300,
+          steps: [
+            {
+              input1: "X",
+              input2: "GH2O",
+              output: "XGH2O",
+              amount: 300,
+              requiredAmount: 300,
+            },
+          ],
+        },
+      },
+      { X: 300, GH2O: 300 },
+    );
+
+    expect((globalThis as any).Memory.rooms.W7N4.industry.idleUntil).toBeUndefined();
+    expect(globalCache().labDemands?.byRoom.W7N4).toBeDefined();
+  });
+
   it("旧计划缺 requiredAmount ⇒ 自动重建并镜像新目标", () => {
     const tick = systemPhase("lab-manager", 50);
     runLabSystem(tick, {
@@ -91,7 +120,7 @@ describe("lab-system 休眠期预装料需求表", () => {
     runLabSystem(
       1000,
       { idleUntil: 2000, reactionTarget: "XGH2O", reactionAmount: 300, reactionPlan: plan },
-      { OH: 162, G: 500, H: 1000 },
+      { OH: 162, G: 500 },
     );
 
     const table = globalCache().labDemands?.byRoom.W7N4;

@@ -393,69 +393,77 @@ export const labSystem: System = {
         if (idleBoostRequests.length > 0) {
           delete industryMem.idleUntil;
         } else {
-          // 休眠期仍每 tick 发布预装料需求表 —— 缺料不等于「没活干」：
-          // 已有原料（O/X/H 等）必须先搬进 lab，反应才能在料齐后立即开工。
-          publishPreloadLabDemands(snapshot, industryMem, ctx.tick);
+          const idlePlanState = industryMem.reactionPlan
+            ? evaluateReactionPlan(industryMem.reactionPlan, idleInventory)
+            : undefined;
+          if (idlePlanState && idlePlanState.status !== "waitingInput") {
+            // 料已齐或链已完成：立即退出休眠走正常分配/执行，不能再干等 500 拍。
+            delete industryMem.idleUntil;
+          } else {
+            // 休眠期仍每 tick 发布预装料需求表 —— 缺料不等于「没活干」：
+            // 已有原料（O/X/H 等）必须先搬进 lab，反应才能在料齐后立即开工。
+            publishPreloadLabDemands(snapshot, industryMem, ctx.tick);
 
-          // 每 50 tick 一次窗口：重新规划 + 发布采购需求（不执行 lab 分配/反应）。
-          if (ctx.tick % 50 !== systemPhase("lab-manager", 50)) continue;
+            // 每 50 tick 一次窗口：重新规划 + 发布采购需求（不执行 lab 分配/反应）。
+            if (ctx.tick % 50 !== systemPhase("lab-manager", 50)) continue;
 
-          // 修正：已 blocked 但本地出现可行目标（反应只是慢/料已搬到位）→ 恢复。
-          // 否则一条"可达但慢"的链会被永久钉在 blocked，反应与 boost 一起停摆。
-          if (industryMem.blockedReason !== undefined) {
-            const rescue = selectLocallyFeasibleTarget(
-              idleInventory,
-              snapshot.minerals.map(m => m.mineralType as string),
-              industryMem.reactionAmount ?? 300,
-            );
-            if (rescue !== undefined) {
-              delete industryMem.blockedReason;
-              industryMem.reactionTarget = rescue;
-              industryMem.reactionAmount = 300;
-              industryMem.reactionPlan = undefined;
-              delete industryMem.reactionWait;
-              delete industryMem.idleUntil;
-            }
-          }
-
-          // idle 期间重新设定默认目标（idle 前可能已清除 reactionTarget）。
-          // blocked 期间不再重设 —— 否则每 50 拍就会撤销"不可达"判定，
-          // 重新开始一轮 600 拍缺料等待 + 幽灵采购。blocked 由市场恢复或
-          // 显式目标切换解除（见 run 开头与 waitingInput 分支）。
-          if (!industryMem.reactionTarget && industryMem.blockedReason === undefined) {
-            industryMem.reactionTarget = "XGH2O";
-            industryMem.reactionAmount = 300;
-          }
-          const idleTarget = industryMem.reactionTarget;
-          if (
-            idleTarget !== undefined &&
-            needsReactionPlanRefresh(industryMem.reactionPlan, idleTarget)
-          ) {
-            industryMem.reactionPlan =
-              planReactionChain(idleTarget, industryMem.reactionAmount ?? 300, idleInventory) ??
-              undefined;
-          }
-
-          // 发布采购需求 — terminal-manager 据此买入基础矿。
-          if (industryMem.reactionPlan) {
-            const demands = expandReactionDemands(
-              industryMem.reactionPlan,
-              idleInventory,
-              ctx.tick,
-              CONFIG.market.interval + 50,
-            );
-            // 发布决策的足迹要留在护栏**外面**：published=0 单独存在时，分不清
-            // 「这一行没走到」与「走到了但算出 0 条需求」，而这两种止步要修的是不同模块。
-            recordProcurementAttempt(snapshot.roomName, demands.length, ctx.tick);
-            if (demands.length > 0) {
-              publishProcurementDemands(
-                snapshot.roomName,
-                demands as ProcurementDemand[],
-                ctx.tick,
+            // 修正：已 blocked 但本地出现可行目标（反应只是慢/料已搬到位）→ 恢复。
+            // 否则一条"可达但慢"的链会被永久钉在 blocked，反应与 boost 一起停摆。
+            if (industryMem.blockedReason !== undefined) {
+              const rescue = selectLocallyFeasibleTarget(
+                idleInventory,
+                snapshot.minerals.map(m => m.mineralType as string),
+                industryMem.reactionAmount ?? 300,
               );
+              if (rescue !== undefined) {
+                delete industryMem.blockedReason;
+                industryMem.reactionTarget = rescue;
+                industryMem.reactionAmount = 300;
+                industryMem.reactionPlan = undefined;
+                delete industryMem.reactionWait;
+                delete industryMem.idleUntil;
+              }
             }
+
+            // idle 期间重新设定默认目标（idle 前可能已清除 reactionTarget）。
+            // blocked 期间不再重设 —— 否则每 50 拍就会撤销"不可达"判定，
+            // 重新开始一轮 600 拍缺料等待 + 幽灵采购。blocked 由市场恢复或
+            // 显式目标切换解除（见 run 开头与 waitingInput 分支）。
+            if (!industryMem.reactionTarget && industryMem.blockedReason === undefined) {
+              industryMem.reactionTarget = "XGH2O";
+              industryMem.reactionAmount = 300;
+            }
+            const idleTarget = industryMem.reactionTarget;
+            if (
+              idleTarget !== undefined &&
+              needsReactionPlanRefresh(industryMem.reactionPlan, idleTarget)
+            ) {
+              industryMem.reactionPlan =
+                planReactionChain(idleTarget, industryMem.reactionAmount ?? 300, idleInventory) ??
+                undefined;
+            }
+
+            // 发布采购需求 — terminal-manager 据此买入基础矿。
+            if (industryMem.reactionPlan) {
+              const demands = expandReactionDemands(
+                industryMem.reactionPlan,
+                idleInventory,
+                ctx.tick,
+                CONFIG.market.interval + 50,
+              );
+              // 发布决策的足迹要留在护栏**外面**：published=0 单独存在时，分不清
+              // 「这一行没走到」与「走到了但算出 0 条需求」，而这两种止步要修的是不同模块。
+              recordProcurementAttempt(snapshot.roomName, demands.length, ctx.tick);
+              if (demands.length > 0) {
+                publishProcurementDemands(
+                  snapshot.roomName,
+                  demands as ProcurementDemand[],
+                  ctx.tick,
+                );
+              }
+            }
+            continue;
           }
-          continue;
         }
       }
 
