@@ -78,11 +78,28 @@ function hasReactionLabTrio(snapshot: RoomSnapshot | undefined): boolean {
   );
 }
 
+/** 每轮先摘除过期、压力房或失去反应能力的旧前馈需求，避免 stress 翻转后继续备产。 */
+function prunePbBoostDemand(ctx: TickContext): void {
+  const demand = Memory.kernel?.pbBoostDemand;
+  if (!demand) return;
+  for (const [roomName, entry] of Object.entries(demand)) {
+    if (
+      entry.until <= ctx.tick ||
+      Memory.rooms[roomName]?.strategicEnergyStress === true ||
+      !hasReactionLabTrio(ctx.getSnapshot(roomName))
+    ) {
+      delete demand[roomName];
+    }
+  }
+  if (Object.keys(demand).length === 0) delete Memory.kernel?.pbBoostDemand;
+}
+
 export const powerFarmManagerSystem: System = {
   name: "power-farm-manager",
   priority: 3 as Priority,
   interval: CONFIG.powerFarm.interval,
   run(ctx: TickContext): void {
+    prunePbBoostDemand(ctx);
     // war 姿态/战争计划存续：军事资源不双线 — 既有任务立即收摊让路。
     const atWar = Memory.kernel?.strategy?.posture === "war" || !!Memory.kernel?.warPlan;
     if (atWar) {
@@ -521,7 +538,11 @@ function startFarmIfWorth(
       if (!Memory.kernel) Memory.kernel = {};
       const demand: NonNullable<KernelMemory["pbBoostDemand"]> = {};
       for (const [roomName, entry] of Object.entries(Memory.kernel.pbBoostDemand ?? {})) {
-        if (entry.until > ctx.tick && hasReactionLabTrio(ctx.getSnapshot(roomName))) {
+        if (
+          entry.until > ctx.tick &&
+          Memory.rooms[roomName]?.strategicEnergyStress !== true &&
+          hasReactionLabTrio(ctx.getSnapshot(roomName))
+        ) {
           demand[roomName] = entry;
         }
       }

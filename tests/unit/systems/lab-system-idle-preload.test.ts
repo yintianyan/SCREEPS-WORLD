@@ -143,6 +143,22 @@ describe("lab-system 休眠期预装料需求表", () => {
     expect(globalCache().labDemands?.byRoom.W7N4).toBeUndefined();
   });
 
+  it("战略能量压力房不响应旧 PB 前馈需求", () => {
+    (globalThis as any).Memory.rooms.W7N4.strategicEnergyStress = true;
+    (globalThis as any).Memory.kernel.pbBoostDemand = {
+      W7N4: {
+        attackUnits: 600,
+        healUnits: 960,
+        until: 2000,
+        compounds: { attack: "XUH2O", heal: "XLHO2" },
+      },
+    };
+
+    runLabSystem(1000, {});
+
+    expect((globalThis as any).Memory.rooms.W7N4.industry.reactionTarget).toBe("XGH2O");
+  });
+
   it("反应步骤就绪但 lab 几何无合法三元组 ⇒ 明确 blocked，不发幽灵搬运需求", () => {
     (globalThis as any).Memory.rooms.W7N4.labActive = true;
     runLabSystem(

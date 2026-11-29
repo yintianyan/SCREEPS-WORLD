@@ -156,6 +156,26 @@ describe("power-farm-manager — 任务生命周期（多任务并行）", () =>
     expect((globalThis as any).Memory.kernel.powerFarmMissions ?? []).toHaveLength(0);
   });
 
+  it("压力房即使没有新候选也摘除旧 PB 前馈需求", () => {
+    const ctx = makeContext(1500);
+    (globalThis as any).Memory.rooms[HOME] = {
+      spawnQueue: [],
+      strategicEnergyStress: true,
+    };
+    (globalThis as any).Memory.kernel.pbBoostDemand = {
+      [HOME]: {
+        attackUnits: 600,
+        healUnits: 960,
+        until: 2000,
+        compounds: { attack: "XUH2O", heal: "XLHO2" },
+      },
+    };
+
+    powerFarmManagerSystem.run(ctx);
+
+    expect((globalThis as any).Memory.kernel.pbBoostDemand).toBeUndefined();
+  });
+
   it("boost 需求只分给有合法反应三元组的 sponsor", () => {
     seedIntel(1000);
     const base = makeContext(1500);

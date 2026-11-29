@@ -558,7 +558,10 @@ export const labSystem: System = {
       const pbMission = (Memory.kernel?.powerFarmMissions ?? []).find(
         m => m.boostPlanned === true && m.sponsor === snapshot.roomName && m.boostNeed,
       );
-      const pbDemandEntry = Memory.kernel?.pbBoostDemand?.[snapshot.roomName];
+      const pbDemandEntry =
+        Memory.rooms[snapshot.roomName]?.strategicEnergyStress === true
+          ? undefined
+          : Memory.kernel?.pbBoostDemand?.[snapshot.roomName];
       const pbCompounds = pbMission?.boostCompounds
         ? {
             attack: pbMission.boostCompounds.attack as Compound,
