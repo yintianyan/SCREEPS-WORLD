@@ -360,9 +360,13 @@ function planDefense(
         CONFIG.defense.maxPerimeterGates,
       );
 
+      // 入队顺序必须是通行口在前、硬墙在后：后台配额每房只有 16 个名额，且队列里只要还有
+      // 未完成的 mincut 任务本函数就早退、不补新任务。若先排 wall，先建起来的那批会把核心
+      // 封死而通行口还没入队 —— 自有 hauler 被关在自己围城外，物流断。反过来先开通行口，
+      // 围合永远是最后一步闭合，任何时刻都还走得出去。
       const perimeterTasks: { pos: { x: number; y: number }; wall: boolean }[] = [
-        ...plan.walls.map(pos => ({ pos, wall: true })),
         ...plan.ramparts.map(pos => ({ pos, wall: false })),
+        ...plan.walls.map(pos => ({ pos, wall: true })),
       ];
       for (const { pos, wall } of perimeterTasks) {
         const packed = pos.x * 50 + pos.y;
