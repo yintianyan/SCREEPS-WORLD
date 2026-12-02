@@ -10,6 +10,7 @@ import { isThreatWithin } from "../../domain/defense/threat";
 import {
   buildFortificationContext,
   classifyFortification,
+  isPlannedRampart,
   resolveUnderSiege,
   type FortificationContext,
 } from "../../domain/defense/fortification";
@@ -490,6 +491,9 @@ function findWallRepairTarget(
     }
   }
   for (const rampart of snapshot.ramparts) {
+    // 规划外的历史叠盾不续命（与 builder 侧 repairFreshRampart / targetOf 同口径）——
+    // 两侧若不一致，塔会把 builder 已放弃的盾继续钉在目标线上，衰减税照付。
+    if (!isPlannedRampart(rampart.pos.x, rampart.pos.y, fortCtx)) continue;
     const target = getWallTargetHits(
       rcl,
       underSiege,

@@ -31,7 +31,10 @@ function importedFieldFor(
 }
 
 /** 交付意图量 = min(背包能量, 目标空余)。动作前求值，ERR_FULL 时归零。 */
-function transferIntent(creep: Creep, target: AnyOwnedStructure): number {
+function transferIntent(
+  creep: Creep,
+  target: AnyOwnedStructure | { store?: { getFreeCapacity(r?: ResourceConstant): number } },
+): number {
   const carried = creep.store.getUsedCapacity(RESOURCE_ENERGY);
   const store = (target as { store?: { getFreeCapacity(r?: ResourceConstant): number } }).store;
   if (!store) return carried;
@@ -269,3 +272,9 @@ export function haulFillTargetExcludingControllerContainer(): ActionCandidate<An
     },
   };
 }
+
+// ─── Controller container 供能已划归 porter 角色 ──────────────
+// cc 供能原由 distributor（短途分发身体）跨 20+ 格跑长途，运力错配。
+// 现由 porter 粮道员专岗承担（storage→station 单向读侧），动作与水位表都在
+// creeps/roles/porter.ts；dis 侧分支已拆除（getDistributorFillTarget /
+// hasDistributorFillDemand）。本文件不再提供 cc 投放动作。

@@ -1,9 +1,6 @@
 /** construction-manager 单元测试 — claim-secure 护栏。 */
 import { beforeEach, describe, expect, it } from "vitest";
-import {
-  developmentGate,
-  isRuntimeDefenseWallTask,
-} from "../../../src/systems/room/construction-manager";
+import { developmentGate, tryCreateSite } from "../../../src/systems/room/construction-manager";
 import { mockContext, mockSnapshot, resetGlobals } from "../../support/factories";
 
 beforeEach(() => {
@@ -42,28 +39,23 @@ describe("developmentGate — claim-secure 抑制非紧急建造", () => {
   });
 });
 
-describe("runtime defense wall guard", () => {
-  it("拒绝历史在线 min-cut 硬墙任务", () => {
-    expect(
-      isRuntimeDefenseWallTask({
-        key: "defense.mincut.wall.20.20",
-        structureType: STRUCTURE_WALL,
-      } as BuildTask),
-    ).toBe(true);
-  });
-
-  it("不误伤 rampart 或显式非 min-cut wall 任务", () => {
-    expect(
-      isRuntimeDefenseWallTask({
-        key: "defense.mincut.rampart.20.20",
-        structureType: STRUCTURE_RAMPART,
-      } as BuildTask),
-    ).toBe(false);
-    expect(
-      isRuntimeDefenseWallTask({
-        key: "manual.wall.20.20",
-        structureType: STRUCTURE_WALL,
-      } as BuildTask),
-    ).toBe(false);
+describe("周界硬墙任务不再被拒", () => {
+  it("min-cut 周界 wall 任务走正常 wall 配额，不再被置 blocked", () => {
+    // 旧闸一律拒绝运行时 min-cut 硬墙，理由是「防不可逆围城扩大」。该风险现由
+    // 割集上限 + blockedPositions 排除蓝图格承担，闸本身已移除；此处钉住新契约，
+    // 防止有人照旧注释把闸加回来（那会让周界永远只有 rampart，长期付衰减税）。
+    const snap = mockSnapshot();
+    const task = {
+      key: "defense.mincut.wall.20.20",
+      pos: { x: 20, y: 20, roomName: "W7N4" },
+      structureType: STRUCTURE_WALL,
+      priority: 2,
+      state: "queued",
+      attempts: 0,
+      retryAt: 0,
+      queuedAt: 1,
+    } as unknown as BuildTask;
+    tryCreateSite([task], snap, { any: false } as any, "W7N4");
+    expect(task.state).not.toBe("blocked");
   });
 });

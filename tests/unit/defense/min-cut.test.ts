@@ -224,15 +224,22 @@ describe("min-cut-defense — 性能", () => {
   });
 });
 
-// ─── v3 对角线路径封锁验证 ───────────────────────────────────
+// ─── 割集封闭性验证（按引擎真实移动规则）───────────────────────
 
 /**
- * 独立验证割集是否真正阻断所有 8 邻接路径（含切角规则）。
-
- * 从所有出口 BFS，不经过割集顶点和墙，检查是否能到达任一核心格。
- * 若不可达 → 割集有效；若可达 → 割集有漏洞（对角线未被封锁）。
-
- * 此函数独立于 min-cut 算法实现，作为 v3 正确性的外部验证。
+ * 独立验证割集是否真正保护核心 —— 判据是「敌人能否走到核心建筑的相邻格」。
+ *
+ * 两条历史教训写进判据本身，否则测试会与算法共享盲点：
+ *
+ * ① 移动规则按引擎真值：8 邻接，且**只判目标格**障碍。官方 move intent 只 filter
+ *    目标格的 roomObjects，没有角落格判定 —— 两个正交角落格都是墙/rampart 时仍可斜穿。
+ *    旧判据复制了算法里那条「不能穿两面正交墙的对角」的错规则，于是算法漏封时
+ *    判据也判不出来，漏洞长期存活。
+ *
+ * ② 判据看**相邻格**而不是核心格本身。敌人不需要踩上建筑那一格，站旁边一格就能
+ *    近战攻击。旧判据只查「能否到达核心格」，于是「每个建筑头上盖一个 rampart」
+ *    这种毫无封锁价值的形态也能通过 —— 实测某房 74 个 rampart、51 万 hits，
+ *    而 56/56 核心建筑的相邻格敌人可达。
  */
 function verifyCutBlocksAllPaths(
   getTerrain: (x: number, y: number) => boolean,
@@ -288,7 +295,7 @@ function verifyCutBlocksAllPaths(
       queue.push({ x: nx, y: ny });
     }
 
-    // 对角线 4 邻接（切角规则：两个角落格都非墙才连通）
+    // 对角线 4 邻接（与正交同规则：只判目标格，引擎允许斜穿两墙之间）
     for (const [dx, dy] of diagonals) {
       const nx = x + dx;
       const ny = y + dy;
@@ -296,16 +303,21 @@ function verifyCutBlocksAllPaths(
       const np = nx * 50 + ny;
       if (visited.has(np)) continue;
       if (getTerrain(nx, ny)) continue;
-      // 切角检查：两个正交角落格都必须非墙
-      if (getTerrain(x + dx, y)) continue;
-      if (getTerrain(x, y + dy)) continue;
       if (cutPacked.has(np)) continue;
       visited.add(np);
       queue.push({ x: nx, y: ny });
     }
   }
 
-  // BFS 完成未到达任何核心 → 割集有效
+  // BFS 完成：任一核心格的相邻格可达 ⇒ 敌人可近战攻击该建筑 ⇒ 割集无封锁价值。
+  for (const c of corePositions) {
+    for (const [dx, dy] of [...orthogonal, ...diagonals]) {
+      const nx = c.x + dx;
+      const ny = c.y + dy;
+      if (nx < 0 || nx >= 50 || ny < 0 || ny >= 50) continue;
+      if (visited.has(nx * 50 + ny)) return false;
+    }
+  }
   return true;
 }
 
@@ -430,5 +442,53 @@ describe("min-cut blockedPositions — 不可放置割集顶点排除", () => {
       expect(p.x * 50 + p.y).not.toBe(0 * 50 + 25);
       expect(p.x * 50 + p.y).not.toBe(40 * 50 + 25);
     }
+  });
+});
+
+describe("事故复现 — 逐建筑叠盾不构成封锁", () => {
+  /** 棋盘式核心：结构只落在 (x+y) 偶数格，与 compact-core 布局同形。 */
+  function checkerboardCore(cx: number, cy: number, r: number) {
+    const out: { x: number; y: number }[] = [];
+    for (let x = cx - r; x <= cx + r; x++) {
+      for (let y = cy - r; y <= cy + r; y++) {
+        if ((x + y) % 2 === 0) out.push({ x, y });
+      }
+    }
+    return out;
+  }
+
+  it("每个核心结构头上盖一个 rampart：判据必须判它无封锁价值", () => {
+    // 线上现场：某 RCL7 房 74 个 rampart 里 63 个是这类叠盾，51 万 hits，
+    // 而 56/56 核心建筑的相邻格敌人可达 —— 敌人不必踩上建筑格，站旁边就能近战拆。
+    // 旧判据只查「能否到达核心格」，这种形态照样通过，漏洞因此长期存活。
+    const core = checkerboardCore(25, 25, 3);
+    const exits = [{ x: 0, y: 25 }];
+    const overlay = core.map(p => ({ x: p.x, y: p.y }));
+    expect(verifyCutBlocksAllPaths(() => false, core, exits, overlay)).toBe(false);
+  });
+
+  it("同地形同核心：真割集通过判据，叠盾不通过", () => {
+    const core = checkerboardCore(25, 25, 3);
+    const exits: { x: number; y: number }[] = [];
+    for (let i = 0; i < 50; i++) {
+      exits.push({ x: 0, y: i }, { x: 49, y: i }, { x: i, y: 0 }, { x: i, y: 49 });
+    }
+    const terrain = () => false;
+    const result = computeMinCutDefense(terrain, core, exits, 200, new Set());
+    expect(result.complete).toBe(true);
+    expect(verifyCutBlocksAllPaths(terrain, core, exits, result.rampartPositions)).toBe(true);
+    expect(verifyCutBlocksAllPaths(terrain, core, exits, core)).toBe(false);
+  });
+
+  it("对角缝：两 rampart 斜邻且两侧可走时，敌人可斜穿（引擎只判目标格）", () => {
+    // 这是旧切角规则的直接反例：(24,25) 与 (25,24) 都是障碍，
+    // 但 (24,24) → (25,25) 的对角移动在引擎里合法（目标格 (25,25) 非障碍）。
+    const core = [{ x: 25, y: 25 }];
+    const exits = [{ x: 20, y: 20 }];
+    const diagonalPair = [
+      { x: 24, y: 25 },
+      { x: 25, y: 24 },
+    ];
+    expect(verifyCutBlocksAllPaths(() => false, core, exits, diagonalPair)).toBe(false);
   });
 });

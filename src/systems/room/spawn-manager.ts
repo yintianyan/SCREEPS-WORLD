@@ -13,15 +13,10 @@ import {
   type RoomDemandContext,
 } from "../../domain/spawn/demand";
 import type { ColonyState, RoomSnapshot } from "../../kernel/contracts";
-import {
-  computeCarrierCount,
-  estimateUpgradeFeed,
-  linkPathRate,
-} from "../../domain/logistics/flow-planner";
+import { estimateUpgradeFeed, linkPathRate } from "../../domain/logistics/flow-planner";
 import {
   classifyLinkRole,
   findStorageLink,
-  hasLinkKeeperAtPost,
   resolveLinkRoleRanges,
 } from "../../domain/economy/links";
 import { energyReserveFor } from "../../domain/spawn/reserve";
@@ -114,14 +109,9 @@ export function computeUpgradeFeedCap(
   }));
 
   let linkDelivered = 0;
-  let feederCarriers = 0;
   if (ctrlLink !== undefined && storageLink !== undefined) {
-    const feederRoundTrip = 2 * CHEB(snapshot.storage.pos, storageLink.pos) + 4;
     const info = linkPathRate([storageLink.id, ctrlLink.id], links);
-    if (info) {
-      linkDelivered = info.deliveredRatePerTick;
-      feederCarriers = computeCarrierCount(info.sendRatePerTick, feederRoundTrip, carry);
-    }
+    if (info) linkDelivered = info.deliveredRatePerTick;
   }
 
   const ranges = resolveLinkRoleRanges(CONFIG.economy.link);
@@ -141,14 +131,13 @@ export function computeUpgradeFeedCap(
     hasSourceLink && ctrlLink !== undefined
       ? snapshot.sources.length * CONFIG.economy.harvestWorkingParts * 2
       : 0;
-  const distributorCount = creeps.filter(c => c.role === "distributor").length;
-  const hasStorageKeeper = hasLinkKeeperAtPost(snapshot, creeps, "storage");
+  // 升级车道的承运人是 porter（cc 供能专岗），不是 distributor。
+  const porterCount = creeps.filter(c => c.role === "porter").length;
 
   return estimateUpgradeFeed({
     linkDeliveredRate: linkDelivered,
     externalSupplyPerTick: externalSupply,
-    distributorCount,
-    feederCarrierCount: hasStorageKeeper ? 0 : feederCarriers,
+    porterCount,
     carry,
     creepRoundTripTicks: creepRoundTrip,
   });

@@ -687,6 +687,62 @@ export const BODY_TEMPLATES: Readonly<Record<string, readonly BodyTemplate[]>> =
     { parts: ["carry", "carry", "carry", "move", "move", "move"], minCapacity: 300 },
     { parts: ["carry", "carry", "move", "move"], minCapacity: 200 },
   ],
+  // Porter 粮道员 — storage→controller container/link 长途单向补给（E2+ storage 落成后上岗）。
+  // 设计原则：与 distributor 相反，porter 跑长距离（storage→cc 20+ 格），
+  // 大运力摊销往返；纯 CARRY+MOVE 天然零疲劳（CARRY 不计疲劳部件），平原满速。
+  // 常驻 1 只，station 抽干（<20%）时 demand 编制 +1 应急。
+  porter: [
+    // [10C,10M] @1000：carry=500 — 长途 21 格单程，大载具摊销通勤。
+    {
+      parts: [
+        "carry",
+        "carry",
+        "carry",
+        "carry",
+        "carry",
+        "carry",
+        "carry",
+        "carry",
+        "carry",
+        "carry",
+        "move",
+        "move",
+        "move",
+        "move",
+        "move",
+        "move",
+        "move",
+        "move",
+        "move",
+        "move",
+      ],
+      minCapacity: 1000,
+    },
+    // [6C,6M] @600：carry=300 — 中期过渡档。
+    {
+      parts: [
+        "carry",
+        "carry",
+        "carry",
+        "carry",
+        "carry",
+        "carry",
+        "move",
+        "move",
+        "move",
+        "move",
+        "move",
+        "move",
+      ],
+      minCapacity: 600,
+    },
+    // [4C,4M] @400：低能期保底档。
+    {
+      parts: ["carry", "carry", "carry", "carry", "move", "move", "move", "move"],
+      minCapacity: 400,
+    },
+    { parts: ["carry", "carry", "move", "move"], minCapacity: 200 },
+  ],
   // Distributor — storage→spawn/extension/tower 短距离快速分发。
   // 设计原则：distributor 不是 hauler！hauler 走长距离（container→storage 20-50 格），
   // 需要大运力减少往返。distributor 走短距离（storage→sink 3-10 格），需要的是

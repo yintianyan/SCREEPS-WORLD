@@ -12,34 +12,13 @@ import { bodyCost } from "../../config/bodies";
 import { globalCache, type CreepRef } from "../../kernel/global-cache";
 import { buildFlowDeliverTasks, type FlowDeliverContext } from "../../domain/assignment/flow-tasks";
 import type { AssignmentTaskEntry } from "../../domain/assignment/service";
-import {
-  computeCoreDemand,
-  computeUpgradeDemand,
-  planRoomFlows,
-} from "../../domain/logistics/flow-planner";
+import { computeCoreDemand, planRoomFlows } from "../../domain/logistics/flow-planner";
 import { energyReserveFor } from "../../domain/spawn/reserve";
 import type { FlowLinkNode, FlowSinkDemand, RoomFlowPlan } from "../../domain/logistics/flow-types";
-import {
-  classifyLinkRole,
-  findSpawnLink,
-  findStorageLink,
-  hasLinkKeeperAtPost,
-  resolveLinkRoleRanges,
-} from "../../domain/economy/links";
+import { findSpawnLink, hasLinkKeeperAtPost } from "../../domain/economy/links";
 
 const CHEB = (a: { x: number; y: number }, b: { x: number; y: number }): number =>
   Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
-
-function liveUpgraderWorkParts(refs: readonly CreepRef[], roomName: string): number {
-  let parts = 0;
-  for (const ref of refs) {
-    if (ref.home !== roomName || ref.role !== "upgrader" || ref.spawning) continue;
-    for (const part of ref.body) {
-      if (part.type === "work") parts++;
-    }
-  }
-  return parts;
-}
 
 function liveDistributorCount(refs: readonly CreepRef[], roomName: string): number {
   let count = 0;
@@ -73,15 +52,8 @@ export const flowPlannerSystem: System = {
       const storage = snapshot.storage;
       const distributorCount = liveDistributorCount(refs, roomName);
       if (distributorCount <= 0) continue;
-      const hasStorageKeeper = hasLinkKeeperAtPost(snapshot, refs, "storage");
       const hasSpawnKeeper = hasLinkKeeperAtPost(snapshot, refs, "spawn");
       const spawnLink = findSpawnLink(snapshot);
-
-      // 低储回血期不喂升级车道 —— upgrader 已被角色闸停，继续往 controller
-      // link/container 灌能只会把 storage 抽成 link 里的死库存。降级风险豁免。
-      // Phase D：跟随升级专用闸 upgradeActive（恢复线 60K），与 lab/修墙解耦。
-      const upgradeLatch = roomMem?.upgradeActive ?? roomMem?.storageRichActive;
-      const storageThrottled = upgradeLatch === false && roomMem?.controllerDowngradeRisk !== true;
 
       const links: FlowLinkNode[] = snapshot.links.map(l => ({
         id: l.id,
@@ -133,68 +105,8 @@ export const flowPlannerSystem: System = {
         });
       }
 
-      // Phase 1/2：upgrade 车道。
-      const workParts = liveUpgraderWorkParts(refs, roomName);
-      const ctrlLink = snapshot.links.find(l => l.pos.getRangeTo(ctrl.pos) <= 2);
-      const storageLink = findStorageLink(snapshot);
-      const station = snapshot.controllerContainer ?? ctrlLink;
-      if (workParts > 0 && station !== undefined && !storageThrottled) {
-        const linkTargetCapacity = ctrlLink
-          ? ctrlLink.store.getCapacity(RESOURCE_ENERGY)
-          : Number.POSITIVE_INFINITY;
-        const demand = computeUpgradeDemand(workParts, workParts, linkTargetCapacity);
-        const creepRoundTrip = 2 * CHEB(storage.pos, station.pos) + 4;
-        const feederRoundTrip =
-          storageLink !== undefined && !hasStorageKeeper
-            ? 2 * CHEB(storage.pos, storageLink.pos) + 4
-            : undefined;
-
-        // source link 直供 controller：存在 source link 时，按 2×source 的采集量估算。
-        const ranges = resolveLinkRoleRanges(CONFIG.economy.link);
-        const sourcePoints = snapshot.sources.map(s => s.pos);
-        const hasSourceLink = snapshot.links.some(
-          l =>
-            classifyLinkRole(
-              l.pos,
-              sourcePoints,
-              ctrl.pos,
-              storage.pos,
-              ranges,
-              snapshot.spawns.map(s => s.pos),
-            ) === "source",
-        );
-        const externalSupply =
-          storageLink !== undefined && ctrlLink !== undefined && hasSourceLink
-            ? snapshot.sources.length * CONFIG.economy.harvestWorkingParts * 2
-            : 0;
-
-        if (demand > 0) {
-          sinks.push({
-            groupId: "upgrade",
-            lane: "upgrade",
-            priority: 2,
-            demandPerTick: demand,
-            externalSupplyPerTick: externalSupply,
-            linkFromId: storageLink?.id,
-            linkToId: ctrlLink?.id,
-            linkFeederRoundTripTicks: feederRoundTrip,
-            creepSourceId: storage.id,
-            creepRoundTripTicks: creepRoundTrip,
-          });
-          taskCtxs.push({
-            roomName,
-            lane: "upgrade",
-            priority: 2,
-            groupId: "upgrade",
-            linkFeederSourceId: storage.id,
-            linkFeederTargetId: storageLink?.id,
-            linkFeederPos: storageLink ? { x: storageLink.pos.x, y: storageLink.pos.y } : undefined,
-            creepSourceId: storage.id,
-            creepTargetId: station.id,
-            creepTargetPos: { x: station.pos.x, y: station.pos.y },
-          });
-        }
-      }
+      // （upgrade creep 车道已移除 — cc/ctrlLink 供能归 porter 粮道员自主循环
+      //    （storage→station 单向读侧专岗，2026-11-29 职责划转）。link-feeder 分支保留。）
 
       if (sinks.length === 0) continue;
 

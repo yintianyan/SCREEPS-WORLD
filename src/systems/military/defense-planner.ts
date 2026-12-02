@@ -10,6 +10,7 @@ import {
 } from "../../domain/layout/validation";
 import { computeMinCutDefense, MINCUT_ALGO_VERSION } from "../../domain/layout/min-cut-defense";
 import { isTowerCovered, towerCoverageRatio } from "../../domain/defense/fortification";
+import { planPerimeter } from "../../domain/defense/perimeter";
 import { globalCache, type MinCutCache, type ExitCache } from "../../kernel/global-cache";
 import { COMPACT_CORE_V2 } from "../../domain/layout/templates/compact-core-v2";
 
@@ -37,14 +38,6 @@ export const defensePlannerSystem: System = {
     }
   },
 };
-
-/**
- * Min-cut 最大防御建筑数（超过则 fallback 到扇区）。
-
- * v3：从 30 提升到 50 — 8 邻接后割集可能增大（对角线路径也需封锁），
- * 30 在多出口开放地形下易误判为"割集过大"而回退扇区防御。
- */
-const MAX_CUT_RAMPARTS = 50;
 
 /**
  * 把算法版本戳拼入 signature，让算法语义变更后旧缓存自然失效。
@@ -282,14 +275,15 @@ function planDefense(
   if (minCutAllowed) {
     // 仅在缓存 miss 时执行昂贵的 min-cut 计算。
     let cutResult: { rampartPositions: { x: number; y: number }[]; complete: boolean };
+    // 地形查询在缓存命中路径也要用（周界划分要判自然墙），故提到分支外。
+    const terrain = room.getTerrain();
+    const getTerrain = (x: number, y: number): boolean => terrain.get(x, y) === TERRAIN_MASK_WALL;
 
     if (cached && cached.signature === withAlgoVersion(coreSig)) {
       // 核心结构未变但 mincut key 为 0（可能任务被清理了）— 用缓存结果重新生成任务。
       cutResult = cached.result;
     } else {
       // 缓存 miss 或核心结构已变 — 执行 min-cut 计算。
-      const terrain = room.getTerrain();
-      const getTerrain = (x: number, y: number): boolean => terrain.get(x, y) === TERRAIN_MASK_WALL;
       // 构建不可放置割集顶点的位置集合（出口格及紧邻出口格）。
       // 这些位置 min-cut 会设为不可切割，算法选其他位置作为割集，
       // 保证生成的割集全部可建造（与入队预校验双重保险）。
@@ -299,7 +293,7 @@ function planDefense(
         getTerrain,
         corePositions,
         exitPositions,
-        MAX_CUT_RAMPARTS,
+        CONFIG.defense.maxCutTiles,
         blockedPositions,
       );
       cutResult = {
@@ -322,10 +316,18 @@ function planDefense(
         if (added) roomMem.buildQueue = queue;
         return; // 核心 coverage 已加；不建整房墙，也不走扇区 fallback
       }
-      // Min-cut 成功：使用割集位置生成防御建筑任务。
+      // Min-cut 成功：割集分 wall 主体 + rampart 通行口。
       //
-      // 防线只签发 rampart。constructed wall 是不可逆的硬阻挡，不能由线上
-      // min-cut 在当前 RCL 临时生成；防线形态应由版本化蓝图固化，线上只维护。
+      // 为什么主体用 wall：自有房 constructedWall 不衰减，同样血量是一次性投入；
+      // rampart 每 100 tick 掉 300 hits，N 格周界要长期付 N×3×0.01 能量/拍。
+      // 实测某 RCL7 双源房 61 格割集：全 rampart = 1.83 能量/拍永久税；
+      // 按占用与连通性划分后是 50 wall + 11 rampart = 0.33 能量/拍（11 格是已被
+      // container/link/road 占用的割集格，wall 不能与结构共存）。
+      // 双源房毛收入天花板只有 20 能量/拍，这笔税直接决定 storage 能不能攒起来。
+      //
+      // 为什么通行口必须是 rampart：wall 挡自己也挡敌人，全 wall 会把源 container /
+      // controller container 关在圈外，hauler 永远进不来。planPerimeter 用连通性验证
+      // 逐个开口（不是启发式猜位置），保证围城之后自有物流仍然通到 storage。
       //
       // 已建 rampart/wall 位置跳过 — 缓存命中的再生成路径若不对照实建结构去重，
       // 会为已建成的割集位置重复入队（建 site 必失败 → blocked → purge →
@@ -339,8 +341,30 @@ function planDefense(
         builtWalls.add(w.pos.x * 50 + w.pos.y);
       }
 
-      for (let i = 0; i < cutResult.rampartPositions.length; i++) {
-        const pos = cutResult.rampartPositions[i]!;
+      // wall 不能与结构共存；已建 rampart 的格也保持 rampart（同格二者互斥）。
+      const occupied = buildOccupiedPositionSet(
+        snapshot,
+        snapshot.minerals as readonly { pos: { x: number; y: number } }[],
+      );
+      for (const packed of builtRamparts) occupied.add(packed);
+      const anchors: { x: number; y: number }[] = snapshot.containers.map(c => ({
+        x: c.pos.x,
+        y: c.pos.y,
+      }));
+      const plan = planPerimeter(
+        cutResult.rampartPositions,
+        getTerrain,
+        occupied,
+        anchors,
+        snapshot.storage ? { x: snapshot.storage.pos.x, y: snapshot.storage.pos.y } : undefined,
+        CONFIG.defense.maxPerimeterGates,
+      );
+
+      const perimeterTasks: { pos: { x: number; y: number }; wall: boolean }[] = [
+        ...plan.walls.map(pos => ({ pos, wall: true })),
+        ...plan.ramparts.map(pos => ({ pos, wall: false })),
+      ];
+      for (const { pos, wall } of perimeterTasks) {
         const packed = pos.x * 50 + pos.y;
         // 已建 rampart 或 wall 的位置跳过
         if (builtRamparts.has(packed) || builtWalls.has(packed)) continue;
@@ -349,7 +373,7 @@ function planDefense(
         const sites = room.lookForAt(LOOK_CONSTRUCTION_SITES, pos.x, pos.y);
         if (!isMinCutPositionBuildable(pos, sites.length > 0)) continue;
 
-        const key = `defense.mincut.rampart.${pos.x}.${pos.y}`;
+        const key = `defense.mincut.${wall ? "wall" : "rampart"}.${pos.x}.${pos.y}`;
         if (existingKeys.has(key)) continue;
         // Respect the background queue cap to avoid unbounded backlog.
         const backgroundQueued = queue.filter(
@@ -359,7 +383,7 @@ function planDefense(
         queue.push({
           key,
           pos: { x: pos.x, y: pos.y, roomName: snapshot.roomName },
-          structureType: STRUCTURE_RAMPART,
+          structureType: wall ? STRUCTURE_WALL : STRUCTURE_RAMPART,
           priority: 2,
           state: "queued",
           attempts: 0,
@@ -413,13 +437,13 @@ function planDefense(
 }
 
 /**
- * 核心结构 rampart 覆盖 — 在每个核心结构位置生成 rampart 任务。
+ * 核心结构 rampart 纵深 — 在 spawn / storage / tower 位置生成 rampart 任务。
 
  * rampart 可与建筑共格，使敌方必须先拆 rampart 才能攻击建筑。
  * 用 snapshot.ramparts 去重，避免对已有 rampart 的位置重复入队。
 
- * 覆盖范围：spawn / extension / storage / tower / link / container —
- * 这些是敌方优先攻击的高价值目标。
+ * 只覆盖这三类高价值目标，且它们是周界被破后的纵深，不是封锁手段本身 ——
+ * 封锁由 min-cut 周界负责（见 planPerimeter）。
 
  * 返回是否新增了任务。
  */
@@ -434,15 +458,19 @@ function addCoreRampartCoverage(
     existingRampartPositions.add(r.pos.x * 50 + r.pos.y);
   }
 
-  // 核心结构位置集合
+  // 核心结构位置集合 —— 只留 spawn / storage / tower 作纵深。
+  //
+  // 为什么不再逐个盖 extension/link/container：周界封住后敌人根本到不了核心，
+  // 叠盾只护住建筑自己那一格，而敌人站相邻格就能近战拆掉它 —— 叠盾本身不构成封锁。
+  // 实测某 RCL7 房 74 个 rampart 里 63 个是这类叠盾，51 万 hits，而 56/56 核心建筑
+  // 的相邻格敌人可达：保护价值为零，却长期付 74×3×0.01 = 2.22 能量/拍的衰减税。
+  // 双源房净盈余只有 3–4 能量/拍，这笔税吃掉大半，storage 因此永远攒不起来。
+  // 保留 spawn/storage/tower 是纵深（周界被破后拖住拆迁队），成本 6×0.03 = 0.18 能量/拍。
   const corePositions: { x: number; y: number }[] = [];
   for (const s of snapshot.spawns) corePositions.push({ x: s.pos.x, y: s.pos.y });
-  for (const s of snapshot.extensions) corePositions.push({ x: s.pos.x, y: s.pos.y });
   if (snapshot.storage)
     corePositions.push({ x: snapshot.storage.pos.x, y: snapshot.storage.pos.y });
   for (const s of snapshot.towers) corePositions.push({ x: s.pos.x, y: s.pos.y });
-  for (const s of snapshot.links) corePositions.push({ x: s.pos.x, y: s.pos.y });
-  for (const s of snapshot.containers) corePositions.push({ x: s.pos.x, y: s.pos.y });
 
   const maxBackgroundQueued = CONFIG.construction.maxBackgroundQueuedPerRoom;
   let added = false;

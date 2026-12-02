@@ -21,6 +21,7 @@ import { demandElasticity, logisticsElasticity } from "../economy/energy-price";
 export const ROLE_REQUIRED_PARTS: Readonly<Record<string, readonly BodyPartConstant[]>> = {
   hauler: ["carry", "move"],
   distributor: ["carry", "move"],
+  porter: ["carry", "move"],
   linkKeeper: ["carry", "move"],
   remoteHarvester: ["work", "carry", "move"],
   remoteHauler: ["carry", "move"],
@@ -422,6 +423,7 @@ export function evaluateDemand(
     worker: countPending(queue, "worker", home),
     hauler: countPending(queue, "hauler", home),
     distributor: countPending(queue, "distributor", home),
+    porter: countPending(queue, "porter", home),
     upgrader: countPending(queue, "upgrader", home),
     builder: countPending(queue, "builder", home),
   };
@@ -973,6 +975,50 @@ export function evaluateDemand(
     }
   }
 
+  // P1.5：Porter 粮道员 — storage 落成（E2+）常驻 1：storage→cc/ctrlLink 长途单向补给。
+  // 职责划转（2026-11-29）：cc 供能原由 distributor 跨区跑长途，运力错配且形成 storage
+  // 双向接触；porter 是读侧专岗（storage 只读 → cc/ctrlLink 只写）。
+  // 应急 +1：station 抽干（fill < 20%）说明单只运力不足（长途 21 格往返 + upgrader 高抽取）。
+  // link 网络接管主运量后 station 常满 → 常驻 1 退化为备援巡岗，不撤编（单向律读侧专岗）。
+  const porterConfig = getRoleBounds("porter", home);
+  const porterStation =
+    snapshot.controllerContainer ??
+    snapshot.links.find(
+      l =>
+        snapshot.controller !== null &&
+        snapshot.controller !== undefined &&
+        l.pos.getRangeTo(snapshot.controller!) <= 2,
+    );
+  if (snapshot.storage !== undefined && porterStation !== undefined) {
+    const porterTotal = (counts.porter ?? 0) + pending.porter;
+    const stationFill =
+      porterStation.store.getUsedCapacity(RESOURCE_ENERGY) /
+      Math.max(1, porterStation.store.getCapacity(RESOURCE_ENERGY));
+    const porterTarget =
+      stationFill < 0.2 ? Math.min(porterConfig.maxCount, 2) : Math.max(porterConfig.minCount, 1);
+    if (porterTotal < porterTarget) {
+      for (let i = porterTotal; i < porterTarget; i++) {
+        const key = spawnKey("porter", home, i);
+        if (!hasRequest(queue, key)) {
+          requests.push(
+            createRequest(
+              "porter",
+              home,
+              i,
+              key,
+              1,
+              energyCapacity,
+              roomCtx.energyAvailable,
+              colonyState,
+              snapshot.rcl,
+              tick,
+            ),
+          );
+        }
+      }
+    }
+  }
+
   // P2：Mineral Miner — RCL6+ 且 extractor 就位、mineral 未采空、有 terminal/storage 容纳
   // 时孵 1 个专职矿工（工业链第一环 extractor→container→hauler）。采空后不再孵
   // （minCount=0，存量老死不补，替换门禁 3 天然阻止）。normal 全量 / recovery 保底
@@ -1161,8 +1207,12 @@ export function evaluateDemand(
     // 冲刺（storage ≥ sprintGate + pressure 低）：用满配 body（RCL7 可 40W），烧库换 RCL 复利。
     // 维持（storage ≥ sustained）：用 15W body（minCapacity=1650），RCL8 恰好顶满引擎 15/tick、
     //   RCL<8 也平衡效率（15/tick ≈ 盈余全喂 controller）。
-    // 保级/低水位（storage < sustained）：用 8W body（minCapacity=950），最小够保级的 body，
-    //   不抽干 storage。降级风险时 demand 拉满 maxCount，用数量补偿小 body 的低升速。
+    // 保级/低水位（storage < sustained）：用 8W body，最小够保级的 body，不抽干 storage。
+    //   降级风险时 demand 拉满 maxCount，用数量补偿小 body 的低升速。
+    //   门槛取该模板的**真实成本 1000**（[8W,2C,2M]），不是早先的 950 —— 该档后来为修
+    //   占空比加了第二个 CARRY，成本从 950 升到 1000，而这里的数字没跟上，于是
+    //   `energyCapacity ≥ 950` 的房被 minCapacity=1000 挡住，低水位实际拿到 [4W,1C,1M]，
+    //   升速只有设计值一半。这类「手抄的档位下限」正是数字归巢要防的形状。
     // 无 storage（RCL1-3）：用满配 body（早期猛冲，能量不升级也浪费）。
     const isSprintPhase =
       (hasStorage && storageEnergy >= sprintStorageGate && pressure <= sprintPressureGate) ||
@@ -1174,7 +1224,7 @@ export function evaluateDemand(
     // 线上实测队列里 `upgrader:W38S56:0` 18 件/cost 1650 恒 `budget` 拒（1022 拍 +441），
     // controller.progress 冻结 2,473 拍。收口成 min 只会降档不会升档，水位/压力门槛一个没动。
     const bodyEnergyCap = Math.min(
-      snapshot.rcl >= 8 || !isSprintPhase ? (isSustainedPhase ? 1650 : 950) : energyCapacity,
+      snapshot.rcl >= 8 || !isSprintPhase ? (isSustainedPhase ? 1650 : 1000) : energyCapacity,
       energyCapacity,
     );
     const workPerBody =

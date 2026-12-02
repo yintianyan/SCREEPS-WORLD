@@ -198,6 +198,8 @@ const policy: RolePolicy = {
     //    drop 溢出能量，先捡零头会让 hauler 半满离开、回来再捡，来回空转而满 container 始终
     //    没被抽干（溢出根源未除）。先抽最满：一口装满背包且抽干即消除溢出根源。
     withdrawRichestCapped(),
+    // （3.6 cc storage 补货腿已摘除 — 单向律：hauler 对 storage 只写不读。
+    //    cc 供能由 porter 粮道员专岗承担，2026-11-29 职责划转。）
     // 3.5 矿物补仓（能量装完后有余量才取矿）— 接力 mineral-miner 倒在 extractor 旁 container
     //    的矿物去 storage/terminal。刻意排在能量源之后：能量是生命线，先装满能量再顺路取矿，
     //    且本动作在 work 链的 fillStorage 之后也有一份（能量入库后有余量才补矿），双位保证
@@ -217,6 +219,8 @@ const policy: RolePolicy = {
     scored(terminalEnergyRescue(), () => 210),
     // 倒已携带矿物（高价值资源不滞留）；仅 deposit 相——取矿补仓见下方 haulMineralTopUp。
     scored(haulMineralsToStorage(), () => 140),
+    // （cc 承诺投放腿已摘除随 storage 读腿一并 — 单向律见上；cc 供能由 porter 承担，
+    //    hauler 携新鲜产能路过时仍可经 haulFillTarget 兜底顺路补 cc。）
     // RCL4+: 优先填充 storage（distributor 从 storage 分发）；RCL1-3 无 storage → fallthrough。
     // 值来自任务账本（95，低水位 100）——它不再因为「永远有空位」压死 lab/矿物。
     scored(fillStorage(), ac => ledgerValue(getRoomTaskLedger(ac.snapshot), "store-energy", 95)),

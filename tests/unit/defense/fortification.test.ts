@@ -3,20 +3,23 @@ import { describe, expect, it } from "vitest";
 import {
   buildFortificationContext,
   classifyFortification,
+  isPlannedRampart,
   packFortXY,
 } from "../../../src/domain/defense/fortification";
 import { CONFIG, getWallTargetHits } from "../../../src/config";
 
-/** 手工构建分类上下文（绕过快照，直接控制三个集合）。 */
+/** 手工构建分类上下文（绕过快照，直接控制各集合）。 */
 function ctx(opts: {
   minCut?: [number, number][];
   core?: [number, number][];
   utility?: [number, number][];
+  stronghold?: [number, number][];
 }) {
   return {
     minCutSet: new Set((opts.minCut ?? []).map(([x, y]) => packFortXY(x, y))),
     coreSet: new Set((opts.core ?? []).map(([x, y]) => packFortXY(x, y))),
     utilitySet: new Set((opts.utility ?? []).map(([x, y]) => packFortXY(x, y))),
+    strongholdSet: new Set((opts.stronghold ?? []).map(([x, y]) => packFortXY(x, y))),
   };
 }
 
@@ -97,5 +100,29 @@ describe("getWallTargetHits — 分层目标血量", () => {
   it("默认角色为 perimeter（向后兼容旧调用）", () => {
     expect(getWallTargetHits(5)).toBe(1_000_000);
     expect(getWallTargetHits(5, true)).toBe(5_000_000);
+  });
+});
+
+describe("isPlannedRampart — 规划外历史叠盾不再续命", () => {
+  it("割集格 ⇒ 规划内", () => {
+    const c = ctx({ minCut: [[20, 20]] });
+    expect(isPlannedRampart(20, 20, c)).toBe(true);
+  });
+
+  it("spawn/storage/tower 纵深格 ⇒ 规划内", () => {
+    const c = ctx({ minCut: [[1, 1]], stronghold: [[10, 10]] });
+    expect(isPlannedRampart(10, 10, c)).toBe(true);
+  });
+
+  it("有割集情报时，extension 上的历史叠盾 ⇒ 规划外（让衰减自然清除）", () => {
+    // 线上现场：63 个逐建筑叠盾被急救永久钉在 bootstrap 线，长期付衰减税却零封锁价值。
+    const c = ctx({ minCut: [[1, 1]], core: [[30, 30]], stronghold: [[10, 10]] });
+    expect(isPlannedRampart(30, 30, c)).toBe(false);
+  });
+
+  it("无割集情报（扇区防御房）⇒ 一律规划内，不能因缺情报而放弃防线", () => {
+    const c = ctx({ core: [[30, 30]] });
+    expect(isPlannedRampart(30, 30, c)).toBe(true);
+    expect(isPlannedRampart(40, 40, c)).toBe(true);
   });
 });

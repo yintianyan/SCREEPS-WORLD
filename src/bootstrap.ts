@@ -3,6 +3,7 @@ import { carrierRole } from "./creeps/roles/carrier";
 import { claimerRole } from "./creeps/roles/claimer";
 import { defenderRole } from "./creeps/roles/defender";
 import { distributorRole } from "./creeps/roles/distributor";
+import { porterRole } from "./creeps/roles/porter";
 import { harvesterRole } from "./creeps/roles/harvester";
 import { haulerRole } from "./creeps/roles/hauler";
 import { mineralMinerRole } from "./creeps/roles/mineral-miner";
@@ -174,6 +175,7 @@ export const registry = new Registry()
   .registerRole(linkKeeperRole)
   // P1：distributor（storage→sink，RCL4+）
   .registerRole(distributorRole)
+  .registerRole(porterRole)
   // P1：远矿角色（采集 + 穿梭搬运）
   .registerRole(remoteHarvesterRole)
   .registerRole(remoteHaulerRole)

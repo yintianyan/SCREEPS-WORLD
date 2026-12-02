@@ -183,7 +183,9 @@ function distributorFillValue(ac: ActionContext, t: AnyOwnedStructure): number {
     return Math.max(105, ledgerValue(ledger, "fill-core", 70));
   }
   if (t.structureType === STRUCTURE_TOWER) return ledgerValue(ledger, "fill-tower", 85);
-  return ledgerValue(ledger, "fill-cc", 50);
+  // cc 车道已划归 hauler 长途（getDistributorFillTarget 不再产出 cc 候选）；
+  // 保守回退值兜住未来新增的 fill 候选类型。
+  return ledgerValue(ledger, "fill-core", 70);
 }
 
 const policy: RolePolicy = {
@@ -269,9 +271,11 @@ const policy: RolePolicy = {
     scored(stockNuker(), () => 95),
     // 所有 sink 均满 — 原地待命。注意：distributor 没有 fillStorage — 架构约束，
     // 加上就会重新引入 storage→storage 循环。
-    // Phase C 例外：所有 sink 满 + storage 低于恢复线时，把背包能量回吐 storage。
+    // Phase C 泄压阀 — ★单向律的唯一法定例外★（2026-11-29 单向化重构明示豁免）：
+    // 所有 sink 满 + storage 低于恢复线时，把背包能量回吐 storage。
     // 只兜「真的无处可送」的满载卡死（W8N3 实测 3 只共 ~1,110 能量长期卡背包），
     // 且 storage ≥ richStorageResume 时自动退出，不会形成 storage→storage 循环。
+    // 若要彻底摘除，需先给 dis 增加 core-overflow 之外的泄压去向。
     scored(returnEnergyToStorage(), () => 20),
   ],
 };

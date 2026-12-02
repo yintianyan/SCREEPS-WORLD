@@ -9,6 +9,7 @@ import { claimRepairTarget, repairTargetClaimedByOther } from "../../support/rep
 import {
   buildFortificationContext,
   classifyFortification,
+  isPlannedRampart,
   isTowerCovered,
   resolveUnderSiege,
 } from "../../../domain/defense/fortification";
@@ -243,6 +244,11 @@ export function repairFortifications(): ActionCandidate<Fortification> {
       // 挡在火力圈外（敌人打墙、塔打不到），且 RCL4 的 100K 目标维护成本巨大。
       // 核心/utility 档不受影响；塔覆盖到的 perimeter 仍按正常目标维护。
       const targetOf = (f: Fortification): number => {
+        // 规划外的历史叠盾目标置 0 ⇒ 永不入选（hits < 0 恒假），让衰减自然清除。
+        // 不置 0 的话它们会被按 utility 档维持在 bootstrap 线，永久付衰减税。
+        if (f.structureType === STRUCTURE_RAMPART && !isPlannedRampart(f.pos.x, f.pos.y, fortCtx)) {
+          return 0;
+        }
         const role = classifyFortification(
           f.pos.x,
           f.pos.y,
@@ -364,16 +370,25 @@ export function repairFreshRampart(): ActionCandidate<StructureRampart> {
       // 急救层只救真濒死；亚健康群体由链尾 repairFortifications 按分层目标常规抬升。
       const ceiling = CONFIG.defense.rampartBootstrapHits;
       const entry = Math.floor(ceiling * 0.15);
+      const roomMem = Memory.rooms[ac.snapshot.roomName];
+      const fortCtx = buildFortificationContext(ac.snapshot, roomMem?.minCut?.positions);
       // 已锁定的灌血目标未到放手线则继续灌（一次灌满，防半途而废）。
       if (ac.creep.memory.repairTargetId) {
         const cached = getObjectById(ac.creep.memory.repairTargetId as Id<StructureRampart>);
-        if (cached && cached.structureType === STRUCTURE_RAMPART && cached.hits < ceiling) {
+        if (
+          cached &&
+          cached.structureType === STRUCTURE_RAMPART &&
+          cached.hits < ceiling &&
+          isPlannedRampart(cached.pos.x, cached.pos.y, fortCtx)
+        ) {
           return cached;
         }
       }
       let worst: StructureRampart | undefined;
       let worstHits: number = entry;
       for (const rampart of ac.snapshot.ramparts) {
+        // 规划外的历史叠盾不续命，让衰减自然清除（0 hits 自动消失，零能量代价）。
+        if (!isPlannedRampart(rampart.pos.x, rampart.pos.y, fortCtx)) continue;
         if (rampart.hits < worstHits) {
           worstHits = rampart.hits;
           worst = rampart;

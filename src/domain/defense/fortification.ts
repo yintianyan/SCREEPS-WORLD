@@ -33,7 +33,7 @@ export function towerCoverageRatio(
   return covered / positions.length;
 }
 
-/** 分类上下文 — 三个位置集合，由 buildFortificationContext 预建。 */
+/** 分类上下文 — 位置集合，由 buildFortificationContext 预建。 */
 export interface FortificationContext {
   /** min-cut 割集位置（来自 Memory.rooms[*].minCut.positions）。 */
   readonly minCutSet: ReadonlySet<number>;
@@ -41,6 +41,8 @@ export interface FortificationContext {
   readonly coreSet: ReadonlySet<number>;
   /** 低值资产位置（container）。 */
   readonly utilitySet: ReadonlySet<number>;
+  /** 纵深叠盾位置（spawn/storage/tower）—— 周界被破后拖住拆迁队的那一层。 */
+  readonly strongholdSet: ReadonlySet<number>;
 }
 
 /**
@@ -72,7 +74,31 @@ export function buildFortificationContext(
   const utilitySet = new Set<number>();
   for (const c of snapshot.containers) utilitySet.add(packFortXY(c.pos.x, c.pos.y));
 
-  return { minCutSet, coreSet, utilitySet };
+  const strongholdSet = new Set<number>();
+  for (const s of snapshot.spawns) strongholdSet.add(packFortXY(s.pos.x, s.pos.y));
+  for (const s of snapshot.towers) strongholdSet.add(packFortXY(s.pos.x, s.pos.y));
+  if (snapshot.storage)
+    strongholdSet.add(packFortXY(snapshot.storage.pos.x, snapshot.storage.pos.y));
+
+  return { minCutSet, coreSet, utilitySet, strongholdSet };
+}
+
+/**
+ * 该 rampart 是否仍属规划中的防线（周界格 / spawn-storage-tower 纵深）。
+ *
+ * 用途：新生 rampart 急救只灌规划内的盾。规划外的历史叠盾（例如逐个盖在
+ * extension 上的那批）不再续命，让衰减自然清除 —— rampart 掉到 0 hits 自动消失，
+ * 零能量代价，不需要线上拆墙。反之若继续无差别急救，它们会被永久钉在
+ * bootstrap 线上，长期付衰减税却毫无封锁价值（叠盾只护建筑自己那一格，
+ * 敌人站相邻格即可近战拆掉）。
+ *
+ * 无 min-cut 情报时（扇区防御房 / 尚未算出割集）一律视为规划内 —— 那些 rampart
+ * 就是该房当时的防线，不能因为「没有割集情报」而放弃。
+ */
+export function isPlannedRampart(x: number, y: number, ctx: FortificationContext): boolean {
+  if (ctx.minCutSet.size === 0) return true;
+  const packed = packFortXY(x, y);
+  return ctx.minCutSet.has(packed) || ctx.strongholdSet.has(packed);
 }
 
 /**

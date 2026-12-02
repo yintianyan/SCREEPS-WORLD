@@ -343,10 +343,9 @@ export const CONFIG = {
     /** 每房道路专用 site 名额 — 独立于普通名额，保证走廊路能与 extension 并行建造，
      * 不被 priority 3 饥饿永久挤占。 */
     maxRoadSitesPerRoom: 2,
-    /** ⚠️这条已被代码推翻，留着只防有人照它推理：**运行时 min-cut 的硬墙任务一律被拒**
-     * （`construction-manager.ts` 的 `isRuntimeDefenseWallTask`，理由是"防止不可逆围城继续扩大"），
-     * 现网 min-cut 割集顶点改发 **rampart**（`defense-planner.ts` 发的 `defense.mincut.rampart.x.y` 键）。
-     * ⇒ 本名额对今天能产生的任务类是**惰性的**（只有历史/人工的墙任务才会走到它），不是"防御线用墙"。 */
+    /** 每房 wall 专用 site 名额。周界硬墙走此额度，与 rampart 同类独立计额。
+     * 硬墙不衰减（自有房 constructedWall 无 decayTime），同样血量是一次性投入，
+     * 因此周界主体用 wall、只在物流必须穿越处留 rampart 通行口。 */
     maxWallSitesPerRoom: 2,
     /** 每房 rampart 专用 site 名额 — 核心覆盖 rampart + min-cut 有结构位置的 rampart，
      * 与 wall 同类独立计额，不与 normal/road 竞争。 */
@@ -536,11 +535,15 @@ export const CONFIG = {
       maxWorkParts: 15,
       /** @deprecated 使用 maxWorkParts 代替（保留向后兼容）。 */
       rcl8MaxWorkParts: 15,
-      /** upgrader 单次从 storage 取能上限（防止 storage 突降触发 economyPressure）。 */
+      /** upgrader 单次从 storage 取能上限（防止 storage 突降触发 economyPressure）。
+       * 单向律下 storage 的长途读侧是 porter，此额度由 porter 取能水位表使用。 */
       perTickWithdrawLimit: 500,
+      /** 低水位档（storage ≥ upgradeEnergyFloorStorage 但 < sustainedStorage）单次取能上限。
+       * 比 perTickWithdrawLimit 更紧：库存薄时涓流补站，避免一趟抽走大半库存。 */
+      lowWaterWithdrawLimit: 200,
       /** storage 净流失率上限（E/tick，正值=流失）：跨 tick prev-cur > 此值
-       * 且低水位（< sustainedStorage*2）时 upgrader 停止从 storage 取能，让 storage
-       * 回血；降级风险时豁免（保级优先）。 */
+       * 且低水位（< sustainedStorage*2）时停止从 storage 取能，让 storage
+       * 回血；降级风险时豁免（保级优先）。读侧为 porter 取能水位表。 */
       drainRateLimit: 5,
     },
 
@@ -821,6 +824,17 @@ export const CONFIG = {
      * 塔外的 rampart 会把敌人挡在火力圈外（敌人打墙、塔打不到），且维护成本巨大；
      * 单塔 RCL4 割集覆盖率通常为 0，应只做核心 bunker。 */
     minCutCoverageFloor: 0.8,
+    /** min-cut 割集允许的最大格数；超过则放弃整房周界（complete=false）退回核心叠盾。
+     *
+     * 取值依据：棋盘式 compact-core 布局下，sink 是散落的 50 extension + spawn/storage/tower，
+     * 实测某 RCL7 双源房按引擎真 8 邻接算出的最小割是 61 格（带错切角规则时 59 格）。
+     * 旧值 50 只差 9–11 格，却让 complete 恒 false ⇒ 周界一格不建，线上只剩逐建筑叠盾，
+     * 而叠盾只护住建筑自己那一格，敌人站相邻格即可近战拆掉 —— 51 万 hits 的保护价值为零。
+     * 80 给实测锚点约 30% 余量以容纳其他布局；再大则周界投资与建造吞吐失去约束。 */
+    maxCutTiles: 80,
+    /** 周界通行口（rampart）数量上限。通行口是自有物流穿越周界的唯一通道，
+     * 由连通性验证逐个开出；上限既是 CPU 保险，也防止割集被开成筛子。 */
+    maxPerimeterGates: 8,
     /** 威胁过期 tick 数：threatCreeps>0 但 lastHostileAt 超过此值未刷新视为
      * stale — 旧威胁停留（无新增）超过此窗口不再维持 defense 姿态，让经济恢复。 */
     threatStaleTicks: 100,
@@ -843,6 +857,8 @@ export const CONFIG = {
     // 长期只有 378–2209，大 body（upgrader 4200）请求反复 degradeGateClosed（累计 106k）。
     // 3 只 6C6M（carry 300）= 900/趟，填满 5600 需 6 趟；4 只把并行运力提到 1200/趟。
     distributor: { minCount: 1, maxCount: 4 },
+    // Porter 粮道员：storage→cc/ctrlLink 长途单向补给（E2+ 常驻 1，station 抽干应急 +1）。
+    porter: { minCount: 1, maxCount: 2 },
     /** Link Keeper：storage/spawn 两个固定岗位各一只，几何不合格时不孵。 */
     linkKeeper: { minCount: 0, maxCount: 2 },
     upgrader: { minCount: 1, maxCount: 3 },

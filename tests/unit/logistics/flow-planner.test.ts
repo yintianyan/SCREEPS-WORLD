@@ -125,17 +125,30 @@ describe("需求口径 — 现金单一账本与真实 WORK", () => {
     expect(computeCarrierCount(0, 6, 300)).toBe(0);
   });
 
-  it("可持续供给：link 到达 + source 直供 + 剩余承运人 creep 运力", () => {
+  it("可持续供给：link 到达 + source 直供 + porter 承运运力", () => {
+    // 承运人口径从 distributor 换成 porter —— cc 供能已划转 porter 专岗，
+    // 数 distributor 会把不送 cc 的身体算成升级供给。
     expect(
       estimateUpgradeFeed({
         linkDeliveredRate: 31,
         externalSupplyPerTick: 20,
-        distributorCount: 4,
-        feederCarrierCount: 2,
+        porterCount: 4,
         carry: 300,
         creepRoundTripTicks: 56,
       }),
-    ).toBeCloseTo(31 + 20 + 2 * (300 / 56), 2);
+    ).toBeCloseTo(31 + 20 + 4 * (300 / 56), 2);
+  });
+
+  it("porter 缺位时升级供给只剩 link + source 直供（不虚高）", () => {
+    expect(
+      estimateUpgradeFeed({
+        linkDeliveredRate: 31,
+        externalSupplyPerTick: 20,
+        porterCount: 0,
+        carry: 300,
+        creepRoundTripTicks: 56,
+      }),
+    ).toBeCloseTo(51, 2);
   });
 
   it("少 1 只 feeder 的损失 ≤ 释放承运人的 creep 运力 ⇒ 向下取整释放", () => {

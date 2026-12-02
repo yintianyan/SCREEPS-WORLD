@@ -103,18 +103,17 @@ describe("getDistributorFillTarget — 优先级", () => {
     expect(target?.id).toBe(spawn.id);
   });
 
-  it("无 controller link 时兜底填 controller container（RCL4 无 link 窗口期）", () => {
+  it("cc 职责已划转 hauler：无 spawn/extension/tower 候选 ⇒ 不再兜底 cc", () => {
     const cc = struct("container", 10, 10, 0, 2000); // 空，free>0
     const snap = mockSnapshot({
       controller: { pos: mockPos(10, 10) } as any,
       fillTargets: [cc] as any, // 仅 controller container 需填充
       controllerContainer: cc as any,
-      links: [], // 无 link → 兜底生效
+      links: [], // 无 link — 旧实现此处兜底，现在归 hauler 长途车道
     });
     const creep = mockCreep({ pos: mockPos(25, 25) });
 
-    const target = getDistributorFillTarget(creep as any, snap);
-    expect(target?.id).toBe(cc.id);
+    expect(getDistributorFillTarget(creep as any, snap)).toBeUndefined();
   });
 
   it("controller container 已满时不选它（无空闲）", () => {
@@ -175,7 +174,7 @@ describe("getDistributorFillTarget — 水位档位过滤", () => {
     expect(getDistributorFillTarget(creep as any, snap, 3)).toBeUndefined();
   });
 
-  it("tier 1 兜底 controller container（与 upgrader 的 sustainedStorage 调度对齐）", () => {
+  it("tier 1 也不再兜底 cc（职责划转 hauler 长途车道）", () => {
     const cc = struct("container", 10, 10, 0, 2000);
     const snap = mockSnapshot({
       controller: { pos: mockPos(10, 10) } as any,
@@ -185,8 +184,7 @@ describe("getDistributorFillTarget — 水位档位过滤", () => {
     });
     const creep = mockCreep({ pos: mockPos(25, 25) });
 
-    expect(getDistributorFillTarget(creep as any, snap, 1)?.id).toBe(cc.id);
-    // tier 2（storage < sustained）不再兜底 — 该水位不该养站桩升级。
+    expect(getDistributorFillTarget(creep as any, snap, 1)).toBeUndefined();
     expect(getDistributorFillTarget(creep as any, snap, 2)).toBeUndefined();
   });
 });
@@ -214,10 +212,10 @@ describe("hasDistributorFillDemand — 取能门禁口径", () => {
     expect(hasDistributorFillDemand(atFloor, 1)).toBe(false);
   });
 
-  it("controller container 兜底需求：tier 0-1 且无「正在供能的」controller link 时成立", () => {
+  it("cc 不再构成 dis 取能需求（职责划转 hauler 长途车道）", () => {
     const cc = struct("container", 10, 10, 0, 2000);
-    const servingLink = struct("link", 11, 11, 400, 800); // 有能量 = 正在供能
-    const deadLink = struct("link", 11, 11, 0, 800); // 空 = 网络未通
+    const servingLink = struct("link", 11, 11, 400, 800);
+    const deadLink = struct("link", 11, 11, 0, 800);
     const noLinkSnap = mockSnapshot({
       controller: { pos: mockPos(10, 10) } as any,
       fillTargets: [] as any,
@@ -237,14 +235,12 @@ describe("hasDistributorFillDemand — 取能门禁口径", () => {
       links: [deadLink] as any,
     });
 
-    expect(hasDistributorFillDemand(noLinkSnap, 0)).toBe(true);
-    expect(hasDistributorFillDemand(noLinkSnap, 1)).toBe(true);
-    // tier 2（storage < sustained）不兜底 — 与 upgrader 调度水位对齐。
+    // 任何 link 形态/档位下 cc 都不构成 dis 取能需求（取能与投放同口径）。
+    expect(hasDistributorFillDemand(noLinkSnap, 0)).toBe(false);
+    expect(hasDistributorFillDemand(noLinkSnap, 1)).toBe(false);
     expect(hasDistributorFillDemand(noLinkSnap, 2)).toBe(false);
-    // 正在供能的 controller link（有能量）→ container 由 link 网络供能，不构成需求。
     expect(hasDistributorFillDemand(servingLinkSnap, 0)).toBe(false);
-    // link 在场但空（网络未通）→ distributor 接管 cc，构成需求（① 核心行为）。
-    expect(hasDistributorFillDemand(deadLinkSnap, 0)).toBe(true);
+    expect(hasDistributorFillDemand(deadLinkSnap, 0)).toBe(false);
   });
 
   it("无任何需求时不成立", () => {

@@ -1,6 +1,5 @@
 /** 水位权限表矩阵测试（Batch 2 — 病理②「水位刻度碎片化」修复回归）。 */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { upgraderRole } from "../../../src/creeps/roles/upgrader";
 import { builderRole } from "../../../src/creeps/roles/builder";
 import { distributorRole } from "../../../src/creeps/roles/distributor";
 import { evaluateDemand } from "../../../src/domain/spawn/demand";
@@ -9,7 +8,6 @@ import { roomStateSystem } from "../../../src/systems/room/room-state";
 import { getEnergyPolicy } from "../../../src/domain/economy/energy-policy";
 import {
   mockContext,
-  mockController,
   mockCreep,
   mockSnapshot,
   mockSource,
@@ -24,58 +22,7 @@ beforeEach(() => {
 
 // ─── U-1/U-2：upgrader storage 取能限额（绝对刻度） ─────────────
 
-describe("水位表 — upgrader storage 限额（U-1/U-2）", () => {
-  /** capacity 600 让各档限额（600/500/200）可区分。 */
-  function runUpgrader(storageEnergy: number, opts: { containers?: any[] } = {}) {
-    const storage = mockStructure("storage", {
-      id: "st1",
-      energy: storageEnergy,
-      capacity: 1000000,
-    });
-    const snap = mockSnapshot({
-      rcl: 4,
-      storage,
-      controller: mockController(),
-      containers: opts.containers ?? [],
-      energyAvailable: 800,
-    });
-    const creep = mockCreep({
-      name: "upgrader_1",
-      role: "upgrader",
-      used: 0,
-      capacity: 600,
-      mode: "acquire",
-    });
-    upgraderRole.run(creep, mockContext(snap));
-    return { creep, storage };
-  }
-
-  it("≥ sprintStorage(50k)：carry 满载取能", () => {
-    const { creep, storage } = runUpgrader(60000);
-    expect(creep.withdraw).toHaveBeenCalledWith(storage, "energy", 600);
-  });
-
-  it("≥ sustainedStorage(10k)：限 500/趟", () => {
-    const { creep, storage } = runUpgrader(20000);
-    expect(creep.withdraw).toHaveBeenCalledWith(storage, "energy", 500);
-  });
-
-  it("≥ floor(1k)：限 200/趟", () => {
-    const { creep, storage } = runUpgrader(5000);
-    expect(creep.withdraw).toHaveBeenCalledWith(storage, "energy", 200);
-  });
-
-  it("U-1：< floor(1k) 时 resolve 拒绝 — gate 因 container 有能量放行也抽不穿 storage", () => {
-    // 非 source container 有能量 → gate 放行（替代能量源存在）。
-    // 修复前：withdrawStorageCapped 无 floor 检查，storage 800 照样被抽。
-    const container = mockStructure("container", { id: "c1", energy: 500, capacity: 2000 });
-    container.pos.getRangeTo = vi.fn(() => 5); // 远离 source — 非 source container
-    const { creep } = runUpgrader(800, { containers: [container] });
-    // storage 不被碰，取的是 container（fallthrough）。
-    expect(creep.withdraw).toHaveBeenCalled();
-    expect(creep.withdraw.mock.calls[0][0].id).toBe("c1");
-  });
-});
+// （upgrader storage 限额用例已随 storage 直读退役摘除 — 单向律重构 2026-11-29）
 
 // ─── B-1：builder storage 取能限额（绝对刻度） ─────────────────
 

@@ -566,31 +566,6 @@ describe("upgrader — 站桩升级取能链", () => {
     expect(creep.upgradeController).toHaveBeenCalledWith(controller);
   });
 
-  it("优先级 3：无 controller container 时从 storage withdraw", () => {
-    const controller = mockController();
-    const storage = mockStructure("storage", { id: "st1", energy: 5000, capacity: 100000 });
-    const snap = mockSnapshot({
-      controller,
-      controllerContainer: undefined,
-      links: [],
-      storage,
-      rcl: 4,
-      energyAvailable: 500,
-    });
-    const creep = mockCreep({
-      name: "upgrader_1",
-      role: "upgrader",
-      used: 0,
-      capacity: 50,
-      mode: "acquire",
-    });
-    const ctx = mockContext(snap);
-
-    upgraderRole.run(creep, ctx);
-
-    expect(creep.withdraw).toHaveBeenCalledWith(storage, "energy", 50);
-  });
-
   it("优先级 4：回退到最满 container", () => {
     const controller = mockController();
     const c1 = mockStructure("container", { id: "c1", energy: 800, capacity: 2000 });

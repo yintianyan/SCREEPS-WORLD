@@ -447,37 +447,15 @@ export function getDistributorFillTarget(
     }
   }
 
-  // 4. controller container 兜底 —— 仅当无「正在供能的」controller link 时。
-  //    档位与 upgrader 调度对齐（tier < 2 ⇔ storage ≥ sustained）：
-  //    upgrade.sustainedStorage 允许养 upgrader 的水位，就必须允许给它的
-  //    供能站送能 — 否则两套水位裁决互相矛盾，cc 沦为死资产、
-  //    upgrader 退化为往返 storage 限量取能（站桩 0 通勤设计失效）。
-  //    判据用「link 在场且有能量」而非仅「在场」：link 网络未通（持续空、
-  //    harvester 站位喂不进 / storage 未灌 link）时，distributor 必须接管 cc，
-  //    否则「link 在场 → distributor 撒手 → link 又没通 → upgrader 半饿」。
-  //    link 真在供能时它 tick 内多有能量，distributor 自然让位（cc 被 upgrader
-  //    优先从 link 取而不降 → cc 满 → 本兜底无空位可填）。
-
-  if (tier < 2) {
-    const controllerLinkServing =
-      snapshot.controller != null &&
-      snapshot.links.some(
-        l =>
-          l.pos.getRangeTo(snapshot.controller!) <= 2 &&
-          l.store.getUsedCapacity(RESOURCE_ENERGY) > 0,
-      );
-    if (!controllerLinkServing) {
-      const cc = snapshot.controllerContainer;
-      if (cc && !reserved.has(cc.id) && cc.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
-        reserved.add(cc.id);
-        return cc as unknown as AnyOwnedStructure;
-      }
-    }
-  }
+  // （4. controller container 兜底已移除 — 职责划转：cc 供能归 porter 粮道员专岗
+  //    （creeps/roles/porter.ts，storage→station 单向读侧），dis 是短途分发身体，
+  //    跨 20+ 格跑 cc 是运力错配（W5N8 实证）。link 期由 link 网络供能。）
 
   // 全部已预约 — 回退最近目标（允许共享）避免死锁，但须符合 tier 类型约束。
   const fallbackAmmoFloor = CONFIG.economy.distributorTiers.towerAmmoFloor;
   const fallbackPool = (snapshot.fillTargets as FillTarget[]).filter(t => {
+    // cc 已划转 porter 专岗 — dis 的回退池同样不再服务 cc（主路径与回退同口径）。
+    if (snapshot.controllerContainer && t.id === snapshot.controllerContainer.id) return false;
     if (tier < 1) return true;
     if (t.structureType === STRUCTURE_SPAWN || t.structureType === STRUCTURE_EXTENSION) return true;
     // tier 1-2 的 tower 战备线口径与主路径一致。
@@ -528,21 +506,9 @@ export function hasDistributorFillDemand(snapshot: RoomSnapshot, tier: Distribut
     if (ctrlLink && storageLinkForControllerFeed(snapshot, ctrlLink)) return true;
   }
 
-  // controller container 兜底：tier < 2（与 upgrader 的 sustainedStorage 调度对齐）
-  // 且无「正在供能的」controller link 时（link 网络未通则 distributor 接管，见上方注释）。
-  if (tier < 2) {
-    const controllerLinkServing =
-      snapshot.controller != null &&
-      snapshot.links.some(
-        l =>
-          l.pos.getRangeTo(snapshot.controller!) <= 2 &&
-          l.store.getUsedCapacity(RESOURCE_ENERGY) > 0,
-      );
-    if (!controllerLinkServing) {
-      const cc = snapshot.controllerContainer;
-      if (cc && cc.store.getFreeCapacity(RESOURCE_ENERGY) > 0) return true;
-    }
-  }
+  // （controller container 兜底已移除 — 职责划转 porter 专岗，见
+  //    getDistributorFillTarget 注释。dis 的取能门禁不再为 cc 放行，
+  //    避免「为拒绝服务的目标取能 → 携能 idle」。）
   return false;
 }
 

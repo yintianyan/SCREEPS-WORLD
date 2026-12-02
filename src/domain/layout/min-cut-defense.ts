@@ -5,8 +5,10 @@
  * 使旧缓存自然失效，避免部署后读到修复前结果。
  * v2：修复超级源汇与 (49,49) 拆点冲突；v3：4 邻接 → 8 邻接 + 切角规则，
  * 修盲点：旧图忽略对角线路径，割集可能漏封对角线入侵。
+ * v5：撤掉 v3 的切角规则 —— 引擎只判目标格，斜穿两墙之间是合法移动，
+ * 掐对角边让图比现实稀疏、割集漏封（实测 56/56 核心建筑近战可达）。
  */
-export const MINCUT_ALGO_VERSION = "v4";
+export const MINCUT_ALGO_VERSION = "v5";
 
 /** Min-Cut 计算结果。 */
 export interface MinCutResult {
@@ -99,10 +101,13 @@ export function computeMinCutDefense(
     const vertexCap = isSource || isSink || isBlocked ? INF_CAP : 1;
     addEdge(vIn, vOut, vertexCap);
 
-    // 邻接边 v_out→neighbor_in（容量 INF）。v3：8 邻接 — 对角线仅在两个正交
-    // 角落格都非墙时才连通（Screeps 不允许穿两面正交墙的对角），模拟切角限制
-    // 防割集漏封；切角规则不引入 4 邻接没有的连通性，只补对角捷径，
-    // 防止割集在对角捷径处留 1 格可绕行缺口。
+    // 邻接边 v_out→neighbor_in（容量 INF）。8 邻接，且对角边**无条件连通**（只要目标格非墙）。
+    // 引擎的 move intent 只 filter 目标格的 roomObjects 判障碍，没有任何角落格判定 ——
+    // 两个正交角落格都是墙/rampart 时，creep 依然可以斜穿。
+    // 早先这里按「不能穿两面正交墙的对角」掐掉对角边，图比现实稀疏 ⇒ 割集偏小 ⇒ 漏封：
+    // 实测同一房同一核心，带切角规则的 59 格割集下 56/56 核心建筑的相邻格敌人可达
+    // （敌人不必踩上 rampart，站旁边一格就能近战拆建筑），按引擎真规则的 61 格割集下 0/56 可达。
+    // 只多 2 格，却从全漏变全封 —— 这条规则不能凭直觉加回来。
 
     // 正交 4 邻接（无切角限制）
     const orthogonal: ReadonlyArray<readonly [number, number]> = [
@@ -117,7 +122,7 @@ export function computeMinCutDefense(
       addEdge(vOut, nodeId(nx, ny, false), INF_CAP);
     }
 
-    // 对角线 4 邻接（切角规则：两个正交角落格都非墙才连通）
+    // 对角线 4 邻接（与正交同规则：只判目标格）
     const diagonals: ReadonlyArray<readonly [number, number]> = [
       [1, 1],
       [1, -1],
@@ -129,8 +134,6 @@ export function computeMinCutDefense(
       const ny = y + dy;
       if (nx < 0 || nx >= 50 || ny < 0 || ny >= 50) continue;
       if (getTerrain(nx, ny)) continue;
-      if (getTerrain(x + dx, y)) continue;
-      if (getTerrain(x, y + dy)) continue;
       addEdge(vOut, nodeId(nx, ny, false), INF_CAP);
     }
   }

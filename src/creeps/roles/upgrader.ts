@@ -19,10 +19,9 @@ import {
   withdrawControllerLink,
   withdrawRichestContainerEarly,
   withdrawRichestNonSourceContainer,
-  withdrawStorageCapped,
 } from "../engine/actions";
 import { defineRole } from "../engine/role-runner";
-import { moveToTarget, registerAnchor } from "../movement";
+import { moveToTarget, registerAnchor, registerMove } from "../movement";
 
 /** upgrader 视为「已在站桩位」的最大距离（controller container/controller 周边）。 */
 const STATION_RANGE = 3;
@@ -260,79 +259,6 @@ function upgraderGate(ac: ActionContext): boolean {
 }
 
 /**
- * 动态计算 storage 取能上限 — 水位权限表（绝对能量刻度）+ 净流出率门禁。
-
- * U-2 修复：原比例制三档（>50%/>15% 折合 50 万/15 万能量）在发展期房间
- * 永远落在最低档 — 与 distributorTiers 的历史教训同型（比例刻度系统性错误）。
- * 现改用与 distributorTiers/upgrade 调度同一参照系的绝对阈值：
- *   ≥ sprintStorage(50k)：carry 满载（库存盈余快速消化）
- *   ≥ sustainedStorage(10k)：perTickWithdrawLimit(500)
- *   ≥ upgradeEnergyFloorStorage(1k)：200（低水位节流）
- *   <  upgradeEnergyFloorStorage(1k)：0 — U-1 floor 下沉：
- *      withdrawStorageCapped 的 resolve 对 limit≤0 返回 undefined（D-0 同手法），
- *      彻底封死「gate 因 container 有能量放行 → storage 被抽穿地板」的旁路。
-
- * 修复：srcRatio=1.0 期 storage 从 374K→0 持续流失 12 E/tick，
- * 旧逻辑只看绝对水位 → upgrader 抽到归零。新增跨 tick 净流出率门禁：
- *   - 复用 roomMem.phase.storageEnergyPrev（room-state 每 tick 写入）。
- *   - 双门槛：低水位（< sustainedStorage*2）+ 流失（> drainRateLimit）→ 返回 0 停止取能。
- *     高水位期允许流失（盈余消化），低水位期流失即停抽让 storage 回血。
- *   - 降级风险豁免：`downgradeRisk()`（room-state 迟滞带）为真时跳过门禁（保级优先于止血）。
- *   - storage.store 读取异常防御：try/catch 退化为返回 0，role-runner 不感知。
- */
-function dynamicStorageLimit(ac: ActionContext): number {
-  const st = ac.snapshot.storage;
-  if (!st) return CONFIG.economy.upgrade.perTickWithdrawLimit;
-  const cfg = CONFIG.economy;
-
-  // 防御：storage.store 读取异常（不应发生但 defensive）→ 退化为不取能，不抛错。
-  // role-runner 的 candidate resolve 无 try/catch，此处不兜底会冒泡到 kernel safeRun，
-  // 表现为 upgrader 整 tick 跳过 — 不如显式返回 0 让 withdrawStorageCapped fallthrough。
-  let energy: number;
-  try {
-    energy = st.store.getUsedCapacity(RESOURCE_ENERGY);
-  } catch {
-    return 0;
-  }
-
-  if (energy < cfg.waterlines.upgradeEnergyFloorStorage) return 0;
-
-  // 异常豁免：降级风险时保级优先，跳过流失率门禁。
-  // 判据与 upgraderGate 同一个函数 —— 两处若各用一把尺，会出现
-  // "gate 放行取能、水位却按无风险节流"的带内自相矛盾。
-  const hasDowngradeRisk = downgradeRisk(ac);
-  // 低储回血期不再从 storage 抽能（保级风险豁免）。
-  // Phase D：跟随升级专用闸 upgradeActive。
-  const withdrawLatch =
-    Memory.rooms[ac.snapshot.roomName]?.upgradeActive ??
-    Memory.rooms[ac.snapshot.roomName]?.storageRichActive;
-  if (!hasDowngradeRisk && withdrawLatch === false) {
-    return 0;
-  }
-  if (!hasDowngradeRisk) {
-    // storage 净流出率检查 — 跨 tick 跟踪
-    // 复用 roomMem.phase.storageEnergyPrev（room-state 每 tick 写入）。
-    // 首次运行（prev 缺失）→ ?? energy 兜底 → drainRate=0，避免假流失。
-    const roomMem = Memory.rooms[ac.snapshot.roomName];
-    const prevEnergy = roomMem?.phase?.storageEnergyPrev ?? energy;
-    const drainRate = prevEnergy - energy; // 正值 = 流失
-
-    // 双门槛：低水位（< sustainedStorage*2）+ 流失（> drainRateLimit，严格大于）。
-    // 边界语义：drainRate===drainRateLimit 不触发（> 才触发）；energy===sustainedStorage*2 不触发（< 才触发）。
-    const lowWater = energy < cfg.waterlines.sustainedStorage * 2;
-    const draining = drainRate > cfg.upgrade.drainRateLimit;
-    if (lowWater && draining) {
-      return 0; // 停止取能，让 storage 回血
-    }
-  }
-
-  if (energy >= cfg.waterlines.sprintStorage)
-    return ac.creep.store.getFreeCapacity(RESOURCE_ENERGY);
-  if (energy >= cfg.waterlines.sustainedStorage) return cfg.upgrade.perTickWithdrawLimit;
-  return 200;
-}
-
-/**
  * 升级动作的锚定包装 — 站桩升级中（range≤3 免通勤）登记交通锚，
  * 防止被过路 creep 从取能位/升级位推开；仍需通勤时不锚（移动意图优先）。
  */
@@ -343,11 +269,83 @@ function upgradeAnchored(): ActionCandidate<StructureController> {
     resolve: inner.resolve,
     execute: (ac, ctrl) => {
       if (ac.creep.pos.getRangeTo(ctrl.pos) <= STATION_RANGE) {
+        // 站在 road 上烧能量会占 hauler 的物流道：让位协议只解决推挤，
+        // 不解决占位 — 向合规邻格滑一步（move 与 upgrade 是独立 intent，
+        // 同 tick 执行零吞吐损失），随后靠 anchorStation 保持不回压路。
+        stepOffRoad(ac, ctrl);
         registerAnchor(ac.creep, CONFIG.movement.trafficPriority.anchorStation);
       }
       inner.execute(ac, ctrl);
     },
   };
+}
+
+/** 该格是否被 road 覆盖（结构或工地）— 站上去会占物流道。 */
+function isRoadTile(room: Room, x: number, y: number): boolean {
+  return (
+    (room.lookForAt(LOOK_STRUCTURES, x, y) as Structure[]).some(
+      s => s.structureType === STRUCTURE_ROAD,
+    ) ||
+    (room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y) as ConstructionSite[]).some(
+      s => s.structureType === STRUCTURE_ROAD,
+    )
+  );
+}
+
+/**
+ * 工作位让道选格（纯函数便于单测）— 合规 = 升级射程内（STATION_RANGE）、非 road、
+ * 无人、非墙；评分：非沼泽优先 > 贴 controller container（下一趟取能零通勤）。
+ * 返回相对位移；无合规邻格返回 undefined（维持原地，无回退风险）。
+ */
+export function pickOffRoadWorkStep(
+  pos: { x: number; y: number },
+  terrainGet: (x: number, y: number) => number,
+  isRoad: (x: number, y: number) => boolean,
+  hasCreep: (x: number, y: number) => boolean,
+  ctrl: { x: number; y: number },
+  container: { x: number; y: number } | undefined,
+): { dx: number; dy: number } | undefined {
+  let best: { dx: number; dy: number; score: number } | undefined;
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      if (!dx && !dy) continue;
+      const x = pos.x + dx;
+      const y = pos.y + dy;
+      if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+      if (terrainGet(x, y) === TERRAIN_MASK_WALL) continue;
+      if (Math.max(Math.abs(x - ctrl.x), Math.abs(y - ctrl.y)) > STATION_RANGE) continue;
+      if (isRoad(x, y) || hasCreep(x, y)) continue;
+      const swamp = terrainGet(x, y) & TERRAIN_MASK_SWAMP ? 1 : 0;
+      const toFeed = container ? Math.max(Math.abs(x - container.x), Math.abs(y - container.y)) : 0;
+      const score = 100 - swamp * 40 - toFeed;
+      if (!best || score > best.score) best = { dx, dy, score };
+    }
+  }
+  return best ? { dx: best.dx, dy: best.dy } : undefined;
+}
+
+/** 工作位让道 — 仅在已处升级射程且站在 road 上时触发；mock 环境尽力跳过。 */
+function stepOffRoad(ac: ActionContext, ctrl: StructureController): void {
+  const creep = ac.creep;
+  const room = creep.room;
+  if (typeof room.lookForAt !== "function" || typeof room.getTerrain !== "function") return;
+  if (!isRoadTile(room, creep.pos.x, creep.pos.y)) return;
+  const terrain = room.getTerrain();
+  const step = pickOffRoadWorkStep(
+    creep.pos,
+    (x, y) => terrain.get(x, y),
+    (x, y) => isRoadTile(room, x, y),
+    (x, y) => (room.lookForAt(LOOK_CREEPS, x, y) as Creep[]).length > 0,
+    ctrl.pos,
+    ac.snapshot.controllerContainer?.pos,
+  );
+  if (step) {
+    registerMove(
+      creep,
+      creep.pos.getDirectionTo(creep.pos.x + step.dx, creep.pos.y + step.dy),
+      CONFIG.movement.trafficPriority.anchorStation,
+    );
+  }
 }
 
 const policy: RolePolicy = {
@@ -367,9 +365,11 @@ const policy: RolePolicy = {
     withdrawControllerLink(),
     // 3. controller 旁 container（0 通勤）。
     withdrawControllerContainer(),
-    // 4. storage（动态限量取能 — 按 storage 水位缩放，防止突降触发 economyPressure 连锁降级）。
-    // 高水位(>50%)时放开到 carry 满载；低水位(<15%)时收紧到 200，中间用固定值。
-    withdrawStorageCapped(dynamicStorageLimit),
+    // （4. storage 直读已摘除 — 单向律：upgrader 不跨级读 storage，库存保护由 porter 的
+    //    取能水位表执行；下方 5/5b/6 仍在，所以「cc 空」不等于「idle」：升级闸开时它照旧
+    //    从非物流 container 取能或直接采集，闸关时由角色闸的 upgradeActive 分支提前
+    //    idle 归站（见本文件上方），两条路径不会同时放行。
+    //    E0-E1 无 storage 时期走 withdrawRichestContainerEarly/harvestSource 兜底，形态不变。）
     // 5. 最满非物流 container（不抢 hauler 的物流源）。
     withdrawRichestNonSourceContainer(),
     // 5b. RCL<4 且无 controller 容器/link/storage 可用时，允许从 source container 取能。

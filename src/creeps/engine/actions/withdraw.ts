@@ -152,21 +152,6 @@ export function withdrawControllerLink(): ActionCandidate<StructureLink> {
   };
 }
 
-/** 从 storage 取能。 */
-export function withdrawStorage(): ActionCandidate<StructureStorage> {
-  return {
-    name: "withdraw:storage",
-    resolve: ac => {
-      const st = ac.snapshot.storage;
-      if (!st || st.store.getUsedCapacity(RESOURCE_ENERGY) <= 0) return undefined;
-      return st;
-    },
-    execute: (ac, st) => {
-      runAction(ac.creep, st, ACTION_RANGE_NEAR, () => ac.creep.withdraw(st, RESOURCE_ENERGY));
-    },
-  };
-}
-
 /**
  * 从 storage 旁 link 取能 — link 物流链的「最后一公里」。
  * 链路：Harvester → Source Link →(link-system 瞬移)→ Storage Link →(本 action)→ Hauler → Storage。

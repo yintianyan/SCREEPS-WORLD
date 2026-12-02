@@ -157,23 +157,28 @@ export function computeUpgradeDemand(
 /**
  * upgrade 车道的可持续供给估计（用于 spawn 编制封顶）。
  *
- * 供给 = link 到达 + source link 直供 + 剩余承运人 creep 运力。
- * 注意：link feeder 也占承运人，所以 creep 运力按 `distributorCount - feederCarrierCount` 计算。
+ * 供给 = link 到达 + source link 直供 + porter 承运。
+ *
+ * 承运人按 **porter** 计，不是 distributor：cc 供能职责已划转 porter 专岗
+ * （storage→station 单向读侧），distributor 不再服务 cc。沿旧口径数 distributor
+ * 会双重错算 —— 把永远不会送 cc 的身体算成升级供给（虚高，导致多孵 upgrader），
+ * 同时漏掉真正在送的那批（虚低）。creepRoundTrip 用的 storage→station 距离
+ * 本来就是 porter 的路线，人口口径必须跟它一致。
+ *
+ * 不减 link feeder：灌 storage link 是 hauler/linkKeeper 的活，不占 porter 运力。
  */
 export interface UpgradeFeedInput {
   readonly linkDeliveredRate: number;
   readonly externalSupplyPerTick: number;
-  readonly distributorCount: number;
-  readonly feederCarrierCount: number;
+  readonly porterCount: number;
   readonly carry: number;
   readonly creepRoundTripTicks: number;
 }
 
 export function estimateUpgradeFeed(input: UpgradeFeedInput): number {
-  const remainingCarriers = Math.max(0, input.distributorCount - input.feederCarrierCount);
   const creepRate =
     input.creepRoundTripTicks > 0
-      ? remainingCarriers * carrierRate(input.carry, input.creepRoundTripTicks)
+      ? Math.max(0, input.porterCount) * carrierRate(input.carry, input.creepRoundTripTicks)
       : 0;
   return Math.max(
     0,

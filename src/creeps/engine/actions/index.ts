@@ -10,7 +10,6 @@ export {
   withdrawClosestNonSourceContainer,
   withdrawControllerContainer,
   withdrawControllerLink,
-  withdrawStorage,
   withdrawStorageLink,
   withdrawStorageCapped,
   withdrawCapped,
