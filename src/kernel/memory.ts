@@ -6,6 +6,7 @@ import { globalCache } from "./global-cache";
 import { EventKind, recordCreepDeath } from "./event-log";
 import { log } from "./log";
 import { MIGRATIONS } from "./migrations";
+import type { RecoveryActionType } from "../domain/strategy/recovery-priority";
 
 /**
  * 执行版本化迁移（与日常维护拆分为独立错误边界：迁移 throw 不连坐清理）。
@@ -235,4 +236,39 @@ export function flushSkips(): void {
     Memory.kernel.prevSkipReasons = Memory.kernel.skipReasons;
     Memory.kernel.skipReasons = {};
   }
+}
+
+/**
+ * 恢复动作被拒/结构拦截的持久留痕（自 recovery-execution-system → recovery-lifecycle
+ * 迁来 —— 最终归属 kernel：domain 纯度红线禁止 domain 代码行引用 Memory，而两个写入点
+ * 分属 systems/empire（结构观测门）与 systems/room（执行拒签分支），kernel/memory 是
+ * 与 recordSkip/flushSkips 同族的遥测写入层）。
+ *
+ * 为什么单独存：`recoveryActionTable` 住 heap ⇒ 每次部署归零，于是"某类动作一直在被拒"
+ * 这种结构性失效在本仓的读数里**从不显形**：`attempts/maxAttempts` 也一起被清零，
+ * 一个跨部署反复失败的动作永远走不到 `markFailed(non_retryable)` 的告警面。
+ * 更糟的是这一族里有**故意**的拒绝（`GLOBAL_ROOM` 的动作被显式跳过 —— "不能默认
+ * 买/建/孵"的安全设计），设计越合理，没有读数的后果越隐蔽。
+ * ⇒ 这张表回答的是那句此前无法回答的问题：**帝国级故障到底产出过几次可执行动作**。
+ *
+ * key = `type:classification`（分类是有限集合：执行拒签 5 种 classifyFailure 产物 +
+ * structural_no_room（规划层无房拦截，见 recovery-lifecycle.filterRequiresRoomActions）+
+ * terminal（状态首次烧穿转移计数，见 recovery-execution-system.recordTerminalTransitionOnce）
+ * ⇒ Memory 有界）。reason 截 120 字符防长串。零判定影响 —— 没有消费者读它做决策。
+ */
+export function recordRecoveryRejection(
+  type: RecoveryActionType,
+  classification: string,
+  reason: string,
+  tick: number,
+): void {
+  const stats = Memory.kernel?.stats;
+  if (!stats) return;
+  const table = (stats.recoveryRejections ??= {});
+  const key = `${type}:${classification}`;
+  const entry = table[key] ?? { count: 0, lastAt: 0, lastReason: "" };
+  entry.count += 1;
+  entry.lastAt = tick;
+  entry.lastReason = reason.slice(0, 120);
+  table[key] = entry;
 }

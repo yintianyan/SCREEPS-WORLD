@@ -714,6 +714,11 @@ function sampleMemorySize(_tick: number): void {
         memory: "wallBudget",
         why: "和平期修墙速率预算池水位（房→能量）：线上验证 rate≤2 e/t 的唯一读数",
       },
+      {
+        heap: "pathBudgetLedger",
+        memory: "pathBudget",
+        why: "PathFinder 帝国预算账本（累计计数，做差读窗口）：requests vs executed 判拒签，ops/cpu 两列现场校准单价",
+      },
     ];
     for (const m of plainMirrors) {
       const v = g[m.heap] as Record<string, unknown> | undefined;

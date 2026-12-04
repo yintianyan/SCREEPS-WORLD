@@ -89,6 +89,10 @@ export interface TacticalAuthorization {
   readonly warPosture: string;
   /** 目标房间（必须与 Operational target 一致）。 */
   readonly targetRoom: string;
+  /** 发起方（sponsor）房间 — warPlan 投影。止损信号据此显式携带恢复动作的执行房间，
+   * 消费者禁止从 operationId 按位置猜房名（形状未经约定，必然读错）。
+   * 可选：历史测试 fixture 未填；生产路径（tactical-runtime）总是填充。 */
+  readonly sponsor?: string;
   /** 授权过期 tick。 */
   readonly expiry: number;
   /** Operation 的 abort 状态（已 abort 则授权自动撤销）。 */
@@ -413,6 +417,11 @@ export interface TacticalAbortSignal {
   readonly detail: string;
   /** 证据链。 */
   readonly evidence: string[];
+  /** 发起方（sponsor）房间 — 恢复动作的执行房间（重建编队在此孵化）。
+   * 显式携带：消费者禁止从 operationId 按位置猜房名（形状未经约定，必然读错）。 */
+  readonly sponsorRoom: string;
+  /** 目标房间 — 止损针对的战场。显式携带，理由同上。 */
+  readonly targetRoom: string;
 }
 
 // ═══════════════════════════════════════════════════════════

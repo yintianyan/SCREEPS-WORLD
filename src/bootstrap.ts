@@ -152,7 +152,7 @@ export const registry = new Registry()
   .registerSystem(powerCreepManagerSystem)
   // P3：扩张管理（GCL 有余量时 claim 新房）
   .registerSystem(expansionManagerSystem)
-  // P3：扩张智能（Pressure/Candidate/Cost/Risk/Plan 评估，不执行 Claim）
+  // P1：扩张智能（Pressure/Candidate/Cost/Risk/Plan 评估，不执行 Claim）
   .registerSystem(expansionPlannerSystem)
   // P3：PB 野采（power 自给供给源 — war 军事资源不双线）
   .registerSystem(powerFarmManagerSystem)

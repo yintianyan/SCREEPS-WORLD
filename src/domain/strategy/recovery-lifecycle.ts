@@ -1,6 +1,7 @@
 /** Recovery Lifecycle */
 
 import type { RecoveryAction, RecoveryActionType } from "./recovery-priority";
+import { GLOBAL_ROOM, requiresRoomDimension } from "./recovery-priority";
 import type { FailureNode, FailureDomain } from "./failure-propagation";
 
 // ─── Recovery Action 生命周期 ──────────────────────────────
@@ -50,6 +51,12 @@ export interface RecoveryActionRecord {
   failureReason?: string;
   /** 升级链：如果此 Action 失败并触发重新 Diagnosis，记录新 Action ID。 */
   escalatedTo?: string;
+  /**
+   * terminal 计数标记（heap 字段，不进 Memory schema）：首次转移到 terminal 时
+   * 打上转移 tick。转移点计数 + 此标记 ⇒ 重复转移/重复扫描不会重复加数
+   * （用户批复约束 3：terminal 计数只在状态真正转为 terminal 时记一次）。
+   */
+  terminalCountedAt?: number;
 }
 
 /** Recovery Action 追踪表（heap Map，跨 tick 持久）。 */
@@ -61,6 +68,45 @@ export type RecoveryActionTable = Map<string, RecoveryActionRecord>;
  * 活得更久 —— 后者本来就会在 1000 tick 后被清。
  */
 export const ACTIVE_STALL_TICKS = 1000;
+
+// ─── 房间能力门（B 方向：按动作能力拦截，非按维度一概拦截）──
+
+/** 房间能力门的过滤结果（纯数据，观测写入由调用方系统层完成）。 */
+export interface RoomDimensionGateResult {
+  /** 可提交的动作子集（原序保留）。 */
+  kept: RecoveryAction[];
+  /** 被拦截的无房需房动作（调用方记 structural_no_room 观测，不创建执行记录）。 */
+  blocked: RecoveryAction[];
+}
+
+/**
+ * 房间能力门：无房 + 需房（requiresRoomDimension）的动作在**规划层**就不放行。
+ *
+ * executor 的 GLOBAL_ROOM 跳过是安全政策（保留为纵深防御），但让注定被拒的动作走
+ * 「生成→拒→retryable→冷却→重试」死循环是纯浪费（私服实证 energy_redirect 3396 次），
+ * 且烧穿在读数上不可见。本函数是纯函数 —— 拦截计数（structural_no_room，与执行拒签
+ * 分类区分，语义是"规划层没有足够房间证据，因此没有生成需房动作"）由调用方在系统层
+ * 经 kernel/memory.recordRecoveryRejection 写入，domain 层不触碰 Memory。
+ *
+ * 只过滤动作生成面：failure 节点保留完整诊断面（failureGraph/根因/自治指标照旧）。
+ *
+ * @param actions 优先级层输出的动作队列
+ * @returns kept = 可提交的动作；blocked = 被拦截的无房需房动作
+ */
+export function filterRequiresRoomActions(
+  actions: readonly RecoveryAction[],
+): RoomDimensionGateResult {
+  const kept: RecoveryAction[] = [];
+  const blocked: RecoveryAction[] = [];
+  for (const action of actions) {
+    if (action.room === GLOBAL_ROOM && requiresRoomDimension(action.type)) {
+      blocked.push(action);
+      continue;
+    }
+    kept.push(action);
+  }
+  return { kept, blocked };
+}
 
 // ─── Idempotency ──────────────────────────────────────────
 
@@ -392,7 +438,6 @@ export function evaluateRecoveryResult(
       }
       break;
     case "logistics_fix":
-    case "route_fix":
       // 检查投递率是否改善
       if (beforeState.deliveryRate !== undefined && afterState.deliveryRate !== undefined) {
         const rateDelta = afterState.deliveryRate - beforeState.deliveryRate;
@@ -455,7 +500,6 @@ const DEFAULT_RETRY_POLICIES: Record<RecoveryActionType, RetryPolicy> = {
   // 触发它的那条停摆本身要 10000 拍才成立，所以冷却给长（1000 拍）：
   // 一次请求的孵化+通勤+开工闭环约几百拍，短冷却只会重复下单。
   development_resume: { maxAttempts: 2, cooldownDuration: 1000, classification: "retryable" },
-  route_fix: { maxAttempts: 3, cooldownDuration: 200, classification: "retryable" },
   remote_stall: { maxAttempts: 1, cooldownDuration: 0, classification: "non_retryable" },
   expansion_pause: { maxAttempts: 1, cooldownDuration: 0, classification: "non_retryable" },
   terminal_trade: { maxAttempts: 3, cooldownDuration: 200, classification: "retryable" },

@@ -286,9 +286,13 @@ describe("恢复动作链 — 失败→优先级→执行→追踪", () => {
     //   改判成按**幂等键**取条目：要证的是"我注入的那间房的停摆确实留了痕"，那就去找它那一键的条目。
     const mine = escalations.filter(e => e.room === "W1N1");
     expect(mine.length, "注入的停摆案例必须在清单里留下带房名的条目").toBeGreaterThan(0);
+    // 注入案例本体必须以 development 域留痕（幂等键验证）。
+    // （2026-12 起 W1N1 还可能合法出现其他域条目 —— spawn 维度按"唯一最高 starvation
+    //   房"归因后，spawn_recovery 带真房名提交并烧穿留痕，取代了原先 GLOBAL_ROOM
+    //   拒签循环；曾断言"房级条目必须落在发展/殖民域之一"的前提已被该修复超越。）
     expect(
-      mine.every(e => e.domain === "development" || e.domain === "colony"),
-      "房级条目必须落在发展/殖民域之一（幂等键的另一半）",
+      mine.some(e => e.domain === "development"),
+      "注入的停摆案例必须以 development 域留痕",
     ).toBe(true);
     // "同一案例只应更新一条"这条性质本来就与顺序无关：按 (room,domain,actionType) 分组，每组必须恰好一条。
     const keys = escalations.map(e => `${e.room}|${e.domain}|${e.actionType}`);

@@ -48,7 +48,12 @@ beforeEach(() => {
 
 describe("safeModeCounters — tower-defense 的每条分支都有写者", () => {
   it("建行处的零值把每列都摆出来（体检脚本据此分清「从未执行」与「读到 0」）", () => {
-    expect(safeModeCounters("W37S58")).toEqual({ tried: 0, guardMiss: 0, codes: {} });
+    expect(safeModeCounters("W37S58")).toEqual({
+      tried: 0,
+      guardMiss: 0,
+      codes: {},
+      suppressed: 0,
+    });
   });
 
   it("四前置齐 + 引擎 OK → tried++，codes 不记（OK 不是失败，不进直方图）", () => {

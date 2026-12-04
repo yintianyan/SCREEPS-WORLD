@@ -127,9 +127,9 @@ describe("已有形状与缺失守卫（键迁移那一族的两个坑）", () =
 describe("接线（源码形状）", () => {
   const source = readFileSync("src/systems/room/recovery-execution-system.ts", "utf8");
 
-  it("拒绝分支里调用记录器，且整个文件除定义外只有这一个调用点", () => {
+  it("拒绝分支里调用记录器；实现已搬至 lifecycle，本文件剩分类与 terminal 两个调用点", () => {
     const calls = source.split("recordRecoveryRejection(").length - 1;
-    // 1 次调用 + 1 次函数定义（定义行不带左括号的写法会被上面的 split 抓到，所以是 2）
+    // 2 次调用（拒签分类 + recordTerminalTransitionOnce 内的 terminal 分键），定义不在本文件
     expect(calls).toBe(2);
     const rejectBranch = source.slice(
       source.indexOf("} else {\n        // 提交失败"),
@@ -141,6 +141,10 @@ describe("接线（源码形状）", () => {
     expect(source).toContain(
       "recordRecoveryRejection(action.type, classification, execResult.reason, tick);",
     );
+    // terminal 分键走转移点 helper（幂等，见 recovery-room-dimension-gate.test.ts）
+    expect(source).toContain("recordTerminalTransitionOnce(record, execResult.reason, tick);");
+    // 实现本体在 domain 层，本文件 re-export 保持 import 兼容
+    expect(source).toMatch(/export\s*\{[^}]*recordRecoveryRejection[^}]*\}\s*from/);
   });
 
   it("提交成功分支不写拒因（否则计数会把成功也算进去）", () => {

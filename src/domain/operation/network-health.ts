@@ -25,6 +25,13 @@ export interface NetworkHealthResult {
   reservationPressure: number;
   /** Critical 房间数（criticality=critical 的 Demand Nodes）。 */
   criticalRoomCount: number;
+  /**
+   * 缺口最大的 critical 需求房（网络维度的房间归因信号）。
+   * 仅当 critical 且 remaining>0 的节点中 remaining 最大者**唯一**时给出 ——
+   * 并列或无候选为 undefined（归因要求"唯一且有证据"，不让下游猜房名；
+   * 上游拿 undefined 会回退到 structural_no_room 结构观测）。
+   */
+  worstDemandRoom?: string;
   /** 诊断消息。 */
   message: string;
 }
@@ -63,6 +70,19 @@ export function computeNetworkHealth(
   const criticalRoomCount = snapshot.demandNodes.filter(
     d => d.criticality === "critical" && d.remaining > 0,
   ).length;
+
+  // worstDemandRoom：critical 未满足节点中 remaining 最大者，唯一才归因。
+  // 并列 = 无"唯一证据"，undefined 让上游回退到结构观测而不是猜房名。
+  let worstDemandRoom: string | undefined;
+  const criticalNodes = snapshot.demandNodes.filter(
+    d => d.criticality === "critical" && d.remaining > 0,
+  );
+  if (criticalNodes.length > 0) {
+    const maxRemaining = Math.max(...criticalNodes.map(d => d.remaining));
+    const top = criticalNodes.filter(d => d.remaining === maxRemaining);
+    const first = top[0];
+    if (top.length === 1 && first) worstDemandRoom = first.room;
+  }
 
   // Reservation 压力 = 活跃 Reservation 数 / (总供给量 + 1)
   const reservationPressure =
@@ -110,6 +130,7 @@ export function computeNetworkHealth(
     activeCount,
     reservationPressure,
     criticalRoomCount,
+    worstDemandRoom,
     message,
   };
 }

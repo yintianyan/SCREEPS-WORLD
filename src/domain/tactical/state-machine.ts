@@ -533,6 +533,10 @@ function checkAbortConditions(snapshot: TacticalSnapshot): TacticalAbortSignal |
     tick,
     detail: reasons.join("; "),
     evidence,
+    // 房间维度显式携带（来自 warPlan 投影的 authorization）：消费者禁止从
+    // operationId 按位置猜房名（形状未经约定，必然读错）。
+    sponsorRoom: objective.authorization.sponsor ?? "",
+    targetRoom: objective.authorization.targetRoom,
   };
 }
 

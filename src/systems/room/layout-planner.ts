@@ -10,6 +10,8 @@ import type { BuildTaskCandidate } from "../../domain/layout/task-factory";
 import { planRoads } from "../../domain/layout/road-planner";
 import { computeLinkReserveCells } from "../../domain/layout/link-reserve";
 import type { CorridorPathCacheStore } from "../../domain/layout/corridor-roads";
+import { buildCorridorCostMatrix } from "../../domain/layout/corridor-roads";
+import { budgetedPathSearch } from "../../kernel/path-budget";
 import { evaluateCandidate, scoreCandidate } from "../../domain/layout/candidate-score";
 import { packPos, unpackPos } from "../../domain/layout/types";
 import { computeDistanceField } from "../../domain/layout/terrain-analysis";
@@ -641,6 +643,22 @@ function planStage3RoadsAndFinalize(
       currentTraffic,
       prevTraffic,
       corridorCacheStore,
+      // 走廊寻路走帝国预算服务（optional 档 = 引擎缺省 2000 ops，road-planner
+      // 原行为）—— domain 层不再直调 PathFinder.search，预算账本全覆盖（评审修正 3）。
+      corridorPathFnFactory: protectedPositions => {
+        // 每规划周期只构建一次 CostMatrix（N 个走廊对复用一次 50x50 扫描）。
+        const cost = buildCorridorCostMatrix(snapshot, room, protectedPositions);
+        return (from, to) => {
+          const ret = budgetedPathSearch(
+            new RoomPosition(from.x, from.y, from.roomName),
+            { pos: new RoomPosition(to.x, to.y, to.roomName), range: 1 },
+            "optional",
+            { plainCost: 2, swampCost: 10, roomCallback: () => cost },
+          );
+          // 帝国预算拒签 → 空路径：本轮走廊规划跳过，下一规划周期重算。
+          return ret ? ret.path.map(p => ({ x: p.x, y: p.y })) : [];
+        };
+      },
       linkReserve,
     });
     for (const task of roadTasks) {

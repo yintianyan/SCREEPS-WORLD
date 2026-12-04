@@ -5,7 +5,11 @@ import type { ImpactAnalysisResult } from "./failure-propagation";
 
 // ─── 恢复动作 ──────────────────────────────────────────────
 
-/** 恢复动作类型。 */
+/** 恢复动作类型。
+ *
+ * 已废弃并移除的类型（无生产者，执行语义不可闭环 —— 见优化实施方案阶段 5）：
+ * - `route_fix`：全仓从未有生产者产出，也不存在可维护的 route/path cache reset
+ *   API；留在类型里只会产生永远执行不了的请求（落 unknown action type）。 */
 export type RecoveryActionType =
   | "spawn_recovery" // 恢复 spawn（紧急孵化）
   | "logistics_fix" // 修复物流（补充 hauler）
@@ -13,13 +17,12 @@ export type RecoveryActionType =
   | "defense_response" // 防御响应
   | "population_rebuild" // 人口重建
   | "development_resume" // 发展恢复（controller 进度停摆：请求升级/建造产能）
-  | "route_fix" // 路由修复
   | "remote_stall" // 远矿暂停
   | "expansion_pause" // 扩张暂停
   | "terminal_trade" // 终端交易（买/卖）
   | "cpu_conserve" // CPU 降级
-  | "manual_intervention" // 需要人工干预
-  | "auto_resolve"; // 自动恢复（无需特殊动作）
+  | "manual_intervention" // 需要人工干预（终态告警，不自动恢复）
+  | "auto_resolve"; // 已收摊确认（终态 ack，无需恢复动作）
 
 /** 单个恢复动作。 */
 /** 无房间维度的全局失败在幂等键里占的位置。 */
@@ -150,6 +153,41 @@ export function recordRecoveryAttempt(
 }
 
 // ─── 优先级计算 ────────────────────────────────────────────
+
+/**
+ * 房间能力表：缺少房间维度就无法安全执行的恢复动作类型。
+ *
+ * 依据 = recovery-execution-system 各 submit* 对 GLOBAL_ROOM 的**实际契约**（一对一）：
+ *   - 拒签分支（spawn_recovery/logistics_fix/energy_redirect/population_rebuild/
+ *     development_resume/defense_response）：无房动作被显式拒绝 → 放行只会制造
+ *     「生成→拒→冷却→重试」死循环（私服实证 energy_redirect 3396 次），
+ *     必须在规划层拦截。
+ *   - **不在表内**的类型（按契约核对，勿凭直觉添加）：
+ *     terminal_trade 对 GLOBAL_ROOM 是显式空操作**成功**（procurement:no-room）；
+ *     remote_stall 的房间来自 targetFailureId；cpu_conserve 只记建议；
+ *     expansion_pause 无条件成功；manual_intervention/auto_resolve 是终态 ack。
+ *
+ * 漂移防护：tests/unit/strategy/recovery-room-dimension-gate.test.ts 锁定全集，
+ * 新增动作类型若漏登记，测试会红 —— 消灭"新动作又绕过规则"的口子。
+ */
+export const REQUIRES_ROOM_DIMENSION: ReadonlySet<RecoveryActionType> = new Set([
+  "spawn_recovery",
+  "logistics_fix",
+  "energy_redirect",
+  "population_rebuild",
+  "development_resume",
+  "defense_response",
+]);
+
+/**
+ * 判断动作类型是否需要房间维度才能安全执行（能力表谓词）。
+
+ * @param actionType 恢复动作类型
+ * @returns true = 无房动作应在规划层拦截（记 structural_no_room），不放行到执行器
+ */
+export function requiresRoomDimension(actionType: RecoveryActionType): boolean {
+  return REQUIRES_ROOM_DIMENSION.has(actionType);
+}
 
 /** 严重度权重。 */
 const SEVERITY_WEIGHT: Record<FailureSeverity, number> = {

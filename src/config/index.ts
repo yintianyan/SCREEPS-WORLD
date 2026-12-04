@@ -328,6 +328,54 @@ export const CONFIG = {
     // miss 稀疏），集体失效时刻封顶单房 search 数，溢出意图降级让行，
     // 下 tick 自然补齐。设回 0 可恢复不限流（不推荐）。
     maxSearchesPerRoomPerTick: 20,
+    /**
+     * 帝国级 PathFinder 预算（A 层）。每房 maxSearchesPerRoomPerTick 只限次数，
+     * 不构成帝国总 CPU 上限 —— 同样次数的 search 成本随 maxRooms/矩阵大小浮动，
+     * 且 ops 单价随服务器浮动。本账本覆盖全仓所有 PathFinder.search 入口
+     * （统一走 kernel/path-budget 的 budgetedPathSearch，其余直调被静态守卫测试拦截）。
+     * enabled=false 仅关闭帝国额度闸，显式 maxOps 与观测账本仍然生效。
+     */
+    pathBudget: {
+      /** 总开关。false = 不执行帝国 ops/CPU 闸（显式 maxOps 与观测账本仍生效）。
+       * true：2026-12-04 依据私服 1.6 万 tick 基线批准 —— 边际单价 0.0011-0.0021
+       * CPU/op（覆盖 0.002 预扣）、常态负载 ~67 ops/tick ≪ 40000、p95 8-12/100、
+       * bucket 满、tailDrop 零。回退条件：flee 失败 / 持续 stuck / 关键通勤受阻 /
+       * CPU 或 tailDrop 恶化 → 改回 false。 */
+      enabled: true,
+      /** 每 tick 帝国 search ops 总预算（单位 ops，非 CPU）。引擎近似「1 op ≈ 0.001
+       * CPU」只是上界口径，实际单价以 stats.pathBudget 的 ops/cpu 两列现场校准。
+       * 40000 ≈ 20 次满档（2000 ops）search；0 = 不限制。2026-12-04 批准。 */
+      maxOpsPerTick: 40000,
+      /** 关键通勤保留额度（单位 ops）：commute/emergency 可用全额预算，
+       * normal/optional/intel 只能用扣除本额度后的余额 —— 防止低优先级搜索
+       * 先耗尽总额度、挤占后到的关键通勤（系统调用次序不应决定通勤能否成行）。
+       * 8000 ≈ 4 次满档通勤 search。2026-12-04 批准。 */
+      commuteReservedOps: 8000,
+      /** 单次 search 的预估 CPU 单价（CPU/ops）：官方近似 ~0.001 上浮一倍保守
+       * 系数 —— 用于「余量 − maxOps×本值 ≥ 地板」的单次搜索准入判定，保证单次
+       * search 不会把当拍余量打穿地板。私服实测：短搜索固定开销 0.006-0.008/op，
+       * 满预算大搜索边际 0.0011-0.0021 —— 预扣公式按最坏满档校准，维持 0.002。
+       * 2026-12-04 批准。 */
+      cpuPerOpsEstimate: 0.002,
+      /** 非 emergency 级请求的 CPU 余量地板（单位 CPU）：min(limit, tickLimit) −
+       * getUsed() 扣除单次预估成本后低于此值时 commute/normal/optional/intel
+       * 拒签（沿旧路径/直走降级），emergency 仍按其地板判定。2026-12-04 批准。 */
+      cpuHeadroomFloor: 3,
+      /** emergency 级的绝对余量地板（单位 CPU）：余量扣除单次预估成本后低于此值
+       * 连逃生 search 也不放行（降级移动仍可用，避免 CPU termination）。
+       * 2026-12-04 批准。 */
+      cpuEmergencyFloor: 1,
+      /** 单次 search 的显式 maxOps 分档（单位 ops）。emergency/commute/normal/
+       * optional 与引擎「不传 maxOps 时的缺省 2000」对齐 —— 行为不变、显式化
+       * 以便预算可核算；intel（room-observer 情报评估）沿用其原有显式 4000。 */
+      maxOpsByTier: {
+        emergency: 2000,
+        commute: 2000,
+        normal: 2000,
+        optional: 2000,
+        intel: 4000,
+      },
+    },
   },
 
   construction: {

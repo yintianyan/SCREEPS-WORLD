@@ -14,6 +14,7 @@ import { recordTyped } from "../../kernel/event-log";
 import type { Priority, System, TickContext } from "../../kernel/contracts";
 import { CONFIG } from "../../config";
 import { globalCache, publishProcurementDemands } from "../../kernel/global-cache";
+import type { GlobalCache } from "../../kernel/global-cache";
 import { RECOVERY_BODY, selectBody, degradeBody, minimalBodyFor } from "../../config/bodies";
 import {
   hasRoomRequest,
@@ -36,6 +37,9 @@ import { type RecoveryAction, GLOBAL_ROOM } from "../../domain/strategy/recovery
 // "缺能量才买"里的缺口于是恒等于整条买入地板。实测 13:0x→13:4x credits 457,666 → 331,398，
 // 买的是已有 90 万存量的能量（`energy:1000/p50` 挂在一条矿物故障上）。
 // 无房间维度的动作带 GLOBAL_ROOM：需要具体房才能行动的地方必须显式跳过，不能默认"买/建/孵"。
+// 2026-12 起，无房需房动作已在 empire-health 的规划层被 filterRequiresRoomActions
+// 拦截并记 structural_no_room 观测 —— 下面的跳过分支降级为**纵深防御**（上游拦截
+// 或能力表漂移时的最后一道闸），保留不删。
 import {
   recoveryIdempotencyKey,
   shouldSubmitAction,
@@ -61,6 +65,11 @@ import {
   type RecoveryActionRecord,
   type RecoveryWorldSnapshot,
 } from "../../domain/strategy/recovery-lifecycle";
+// recordRecoveryRejection 的实现已搬至 kernel/memory.ts（domain 纯度红线禁止 domain
+// 代码行引用 Memory；与 recordSkip 同族的遥测写入层）。原位 re-export 保持既有
+// import 路径与测试兼容。
+export { recordRecoveryRejection } from "../../kernel/memory";
+import { recordRecoveryRejection } from "../../kernel/memory";
 import type { FailureNode } from "../../domain/strategy/failure-propagation";
 import {
   mapAbortSignalsToRecoveryActions,
@@ -73,6 +82,12 @@ import type { TacticalAbortSignal } from "../../domain/tactical";
 /** 上次消费 warAbortSignals 的 tick（防止同一信号重复消费）。 */
 let lastConsumedAbortTick = -1;
 
+/** 是否有待消费的 warAbortSignals（不消费、不置位 —— 供预算门前盘点用）。 */
+function hasPendingWarSignal(g: GlobalCache, tick: number): boolean {
+  const signal = g.warAbortSignals;
+  return Boolean(signal && signal.tick <= tick && signal.tick !== lastConsumedAbortTick);
+}
+
 // ─── 系统定义 ──────────────────────────────────────────────
 
 export const recoveryExecutionSystem: System = {
@@ -81,23 +96,23 @@ export const recoveryExecutionSystem: System = {
   interval: 10,
 
   run(ctx: TickContext): void {
-    const g = globalCache();
+    const g = globalCache() as GlobalCache & TacticalAbortQueueCache;
     const tick = ctx.tick;
     // 初始化 per-tick creep 缓存 — 供 submitEnergyRedirect/submitDefenseResponse/
     // isExecutionRefActive 复用，避免多次 Object.values(Game.creeps) 全量遍历。
     __creepCache = { tick, creeps: Object.values(Game.creeps) };
 
-    // ── 1. 读取 recoveryActions + warAbortSignals ──
-    // 修复：消费军事止损信号，通过纯函数转换为 RecoveryAction。
-    // Military 只产出 Signal（domain 纯函数 mapAbortSignalsToRecoveryActions），
-    // 不执行 Recovery。本系统负责将 Signal → Action → 执行。
-    // 幂等性：同一 tick 的 signal 只消费一次（lastConsumedAbortTick 去重），
-    // 同一 sponsor+reason 的 action 由 recoveryIdempotencyKey 去重。
+    // ── 1. 盘点动作源 ──
+    // 军事止损信号（war/tactical）只在确定本 run 会处理时才消费（消费即清除）：
+    // 消费发生在预算门之后 —— 预算不足的 run 不吞信号，留队下个 run 重试。
+    // warAbortSignals 是单槽：war-planner 是唯一写者且全局同一时刻至多一个 warPlan，
+    // 单槽覆盖该生产假设；tacticalAbortSignals 是按 signalId ack 的有界队列
+    // （见 consumeTacticalAbortSignals）。
     const empireActions = g.recoveryActions ?? [];
-    const warActions = consumeWarAbortSignals(g, tick);
-    const tacticalActions = consumeTacticalAbortSignals(g, tick);
-    const actions = [...empireActions, ...warActions, ...tacticalActions];
-    if (actions.length === 0) {
+    const tacticalQueue = g.tacticalAbortSignals;
+    const hasPendingSignal =
+      hasPendingWarSignal(g, tick) || (tacticalQueue !== undefined && tacticalQueue.length > 0);
+    if (empireActions.length === 0 && !hasPendingSignal) {
       // 无 Recovery Action — 仍然需要做 Verification（检查已提交的 Action）
       verifyPendingActions(g, ctx);
       return;
@@ -122,17 +137,61 @@ export const recoveryExecutionSystem: System = {
     });
 
     if (!budget.allowed) {
-      // 预算不足 — 不提交新 Action，但仍验证已提交的
+      // 预算不足 — 不提交新 Action、不消费军事信号（留队），但仍验证已提交的
       verifyPendingActions(g, ctx);
       return;
     }
 
-    // ── 5. 遍历 RecoveryActions，按优先级提交 ──
+    // ── 5. 消费军事止损信号（预算门后）──
+    // warAbortSignals 单槽改为「peek → 处理到终态才 ack」：旧实现消费即清除，
+    // 若本 run 前序动作用满提交上限（maxSubmitPerTick），战争动作没被处理而
+    // 信号已被吞 —— 战争止损就此丢失。现在只有动作被处理到终态（提交成功 /
+    // auto_resolve ack / 终态失败 / 幂等命中终态记录）才 ack；没轮到的信号留槽
+    // 下个 run 重试（幂等键去重保证不重复提交）。军事信号（war + tactical）
+    // 均排 empire actions 之前 —— empire-health 每个 interval 重写 recoveryActions，
+    // 军事信号则只有一次写入机会，饿死即丢失。
+    const warPeek = peekWarAbortSignal(g, tick);
+    const tacticalEntries = consumeTacticalAbortSignals(g);
+    const entries: RecoveryEntry[] = [
+      ...(warPeek && warPeek.action ? [{ action: warPeek.action, war: true }] : []),
+      ...tacticalEntries,
+      ...empireActions.map(action => ({ action })),
+    ];
+    if (warPeek && warPeek.action === null) {
+      // 信号有效但映射不出动作（畸形信号）— 立即 ack 丢弃，防单槽永久占位。
+      ackWarAbortSignal(g, tick);
+    }
+    if (entries.length === 0) {
+      verifyPendingActions(g, ctx);
+      return;
+    }
+
+    // ── 6. 遍历 RecoveryActions，按优先级提交 ──
     let submittedThisTick = 0;
     const maxSubmitPerTick = 3; // 每次运行最多提交 3 个新 Action
 
-    for (const action of actions) {
+    for (const entry of entries) {
       if (submittedThisTick >= maxSubmitPerTick) break;
+      const action = entry.action;
+
+      // NO_TARGET / TARGET_SWITCH = 计划已自行收摊（旧编队撤收，新计划自带补员）——
+      // 无恢复动作可执行。落可验证终态：直接记成功（ack），不占恢复预算与 active
+      // 上限、不重试、不落 unknown action type。tactical 来源的信号同时 ack。
+      if (action.type === "auto_resolve") {
+        const key = recoveryIdempotencyKey(action);
+        (g.recoveryActionTable as RecoveryActionTable).set(
+          key,
+          markSucceeded(markSubmitted(createActionRecord(action, tick, 1), tick), tick, "success"),
+        );
+        if (entry.signalId) ackTacticalSignal(g, entry.signalId, tick);
+        if (entry.war) ackWarAbortSignal(g, tick);
+        log.info(
+          "recovery",
+          `[${tick}] recovery: STAND_DOWN_ACK ${action.type} domain=${action.domain}` +
+            ` room=${action.room} corr=${recoveryIdempotencyKey(action)}`,
+        );
+        continue;
+      }
 
       // Idempotency 检查
       const check = shouldSubmitAction(
@@ -143,6 +202,22 @@ export const recoveryExecutionSystem: System = {
       );
 
       if (!check.submit) {
+        // 军事来源信号按已有记录状态分流（评审修正：终态记录不 ack 会让信号
+        // 永久占槽/占队）：
+        // - 终态记录（succeeded/terminal/blocked/failed 烧穿重试）→ ack：
+        //   该需求的恢复已尘埃落定，信号没有再等的价值；
+        // - 活动中/冷却中的记录 → 留槽/留队：记录到终态后下个 run 再判。
+        const existing = check.existing;
+        const isTerminalRecord =
+          existing !== undefined &&
+          (existing.state === "succeeded" ||
+            existing.state === "terminal" ||
+            existing.state === "blocked" ||
+            (existing.state === "failed" && existing.attempts >= existing.maxAttempts));
+        if (isTerminalRecord) {
+          if (entry.signalId) ackTacticalSignal(g, entry.signalId, tick);
+          if (entry.war) ackWarAbortSignal(g, tick);
+        }
         continue;
       }
 
@@ -177,7 +252,9 @@ export const recoveryExecutionSystem: System = {
         record.executionRef = execResult.executionRef;
         (g.recoveryActionTable as RecoveryActionTable).set(recoveryIdempotencyKey(action), record);
         submittedThisTick++;
-
+        // tactical 来源：动作已被执行系统接收（幂等命中也算送达）→ ack。
+        if (entry.signalId) ackTacticalSignal(g, entry.signalId, tick);
+        if (entry.war) ackWarAbortSignal(g, tick);
         log.info(
           "recovery",
           `[${tick}] recovery: SUBMITTED ${action.type}` +
@@ -200,16 +277,29 @@ export const recoveryExecutionSystem: System = {
         // 拒因累计落 Memory。上面那张表住 heap ⇒ 每次部署归零，
         // "哪类动作反复被拒、被拒了几次"此前不可归因（与战损、漏斗同一族）。
         recordRecoveryRejection(action.type, classification, execResult.reason, tick);
+        // 烧穿到 terminal 的转移点单独记一次（转移点计数 + terminalCountedAt 幂等）。
+        recordTerminalTransitionOnce(record, execResult.reason, tick);
+        // 军事来源：终态失败（不可重试 / 重试烧穿）→ ack，防同一坏信号占队/占槽；
+        // 可重试的失败不 ack —— 信号留队/留槽，下个 run 重试（at-least-once）。
+        if ((entry.signalId || entry.war) && record.state !== "retryable") {
+          if (entry.signalId) ackTacticalSignal(g, entry.signalId, tick);
+          if (entry.war) ackWarAbortSignal(g, tick);
+        }
+        // 提交期即落终态（如 manual_intervention 的显式终态拒绝）—— 与验证期
+        // 失败同走 escalation 记账，保证"用户可读告警"真实落清单与事件环。
+        if (record.state === "terminal") {
+          maybeRecordEscalation(record, tick);
+        }
       }
     }
 
-    // ── 6. 验证已提交的 Action ──
+    // ── 7. 验证已提交的 Action ──
     verifyPendingActions(g, ctx);
 
-    // ── 7. 更新统计 ──
+    // ── 8. 更新统计 ──
     g.recoveryStats = computeRecoveryStats(g.recoveryActionTable as RecoveryActionTable, tick);
 
-    // ── 8. 更新 Autonomy Metrics 追踪 ──
+    // ── 9. 更新 Autonomy Metrics 追踪 ──
     // 将 Recovery 统计反馈给 empire-health-system 的 Autonomy Score
     const stats = g.recoveryStats;
     if (stats) {
@@ -238,36 +328,80 @@ interface SubmitResult {
  * 这是本系统的核心——只做翻译和提交，不做执行。
  */
 /**
- * 恢复动作被拒的持久留痕。
+ * terminal 烧穿的转移点计数 —— 记录首次进入 terminal 的一次性读数。
  *
- * 为什么单独存：`recoveryActionTable` 住 heap ⇒ 每次部署归零，于是"某类动作一直在被拒"这种
- * 结构性失效在本仓的读数里**从不显形**：`attempts/maxAttempts` 也一起被清零，
- * 一个跨部署反复失败的动作永远走不到 `markFailed(non_retryable)` 的告警面。
- * 更糟的是这一族里有**故意**的拒绝（`GLOBAL_ROOM` 的动作被显式跳过 —— 见文件头注释，
- * 那是"不能默认买/建/孵"的安全设计），设计越合理，没有读数的后果越隐蔽：
- * 物流/网络/健康维度这三类失败节点不带房名（`empire-health-system.ts` 的三处 push 都没 `room`），
- * 于是它们的动作今天**按构造**全部落在 GLOBAL_ROOM 分支上被跳过。
- * ⇒ 这张表回答的是那句此前无法回答的问题：**帝国级故障到底产出过几次可执行动作**。
+ * 为什么不在 classifyFailure 里：烧穿的转移（attempts 烧到 maxAttempts）与拒签原因
+ * 是两件事 —— 此前 classifyFailure 对 GLOBAL_ROOM 拒因恒分类 retryable，即便记录
+ * 烧穿到 terminal，读数键也停在 `type:retryable` ⇒ "失败最终烧穿"这一告警面
+ * 永不显形。按用户批复约束 3：保留原因读数（retryable 等照旧），状态真正转为
+ * terminal 时**另外**记一次 `type:terminal`。
  *
- * key = `type:classification`（有限集合：11 种动作 × 5 种分类 ⇒ Memory 有界），
- * reason 截 120 字符防长串。零判定影响 —— 没有消费者读它做决策。
- * 导出仅为可测：调用点在生产路径的拒绝分支里（本文件没有系统级夹具，接线靠线上读数复核）。
+ * 幂等：转移点调用（非扫描）+ record.terminalCountedAt 标记 ⇒ 重复转移/重复
+ * 扫描已 terminal 的记录不会重复加数。
+ * 导出仅为可测：调用点在三处 markFailed 转移点后（本文件没有系统级夹具，接线靠
+ * recovery-room-dimension-gate.test.ts 的源码形状锁 + 线上读数复核）。
  */
-export function recordRecoveryRejection(
-  type: RecoveryAction["type"],
-  classification: string,
+export function recordTerminalTransitionOnce(
+  record: RecoveryActionRecord,
   reason: string,
   tick: number,
 ): void {
-  const stats = Memory.kernel?.stats;
-  if (!stats) return;
-  const table = (stats.recoveryRejections ??= {});
-  const key = `${type}:${classification}`;
-  const entry = table[key] ?? { count: 0, lastAt: 0, lastReason: "" };
-  entry.count += 1;
-  entry.lastAt = tick;
-  entry.lastReason = reason.slice(0, 120);
-  table[key] = entry;
+  if (record.state !== "terminal" || record.terminalCountedAt !== undefined) return;
+  record.terminalCountedAt = tick;
+  recordRecoveryRejection(record.type, "terminal", reason, tick);
+}
+
+/**
+ * 落终态（failed/terminal）后的统一 escalation 记账 —— 提交期与验证期失败共用。
+ * 清单进 Memory、事件进环：判据表住 heap，只写日志的话换码后"哪项恢复反复失败"
+ * 查无实据。terminal 且 repeats 达阈值的条目归档移出清单停止累积（复发时从 1
+ * 重新计数，证据新鲜有界）；shouldEmit 才发事件环。
+ */
+function maybeRecordEscalation(record: RecoveryActionRecord, tick: number): void {
+  const escalation = evaluateEscalation({
+    failedRecord: record,
+    failureNode: {
+      id: record.failureId,
+      domain: record.domain,
+      severity: "error",
+      description: "",
+      detectedAt: record.submittedAt,
+    } as FailureNode,
+    allFailures: [],
+    tick,
+  });
+  if (!escalation.shouldEscalate) return;
+  const escRoom = record.room ?? GLOBAL_ROOM;
+  const esc = upsertEscalation(Memory.kernel?.escalations, {
+    room: escRoom,
+    domain: record.domain,
+    actionType: record.type,
+    tick,
+    attempts: record.attempts,
+    terminal: record.state === "terminal",
+  });
+  const arch = archiveTerminalEscalations(esc.list);
+  if (Memory.kernel) Memory.kernel.escalations = arch.list;
+  if (arch.archived.length > 0) {
+    log.info(
+      "recovery",
+      `[${tick}] recovery: ARCHIVED ${arch.archived.length} terminal escalation(s)` +
+        ` (${arch.archived.map(a => `${a.room}/${a.actionType}`).join(",")})`,
+    );
+  }
+  if (esc.shouldEmit) {
+    recordTyped(EventKind.RecoveryEscalation, escRoom, {
+      attempts: record.attempts,
+      terminal: record.state === "terminal" ? 1 : 0,
+      repeats: esc.repeats,
+    });
+  }
+  log.info(
+    "recovery",
+    `[${tick}] recovery: ESCALATION ${record.type}` +
+      ` domain=${record.domain} reason="${escalation.reason}"` +
+      ` corr=${record.correlationId} repeats=${esc.repeats}`,
+  );
 }
 
 function translateAndSubmit(
@@ -305,6 +439,15 @@ function translateAndSubmit(
 
     case "defense_response":
       return submitDefenseResponse(action, ctx, correlationId);
+
+    case "manual_intervention":
+      // 终态告警：明确要求人工关注/外部接管，不伪装成自动恢复。重试策略表里
+      // 本类型 maxAttempts=0 —— 记录将落 terminal 并进入 escalation 清单
+      // （用户可读事件），不会重试、不会反复占用 active recovery 上限。
+      return {
+        submitted: false,
+        reason: "manual intervention required (terminal, non-retryable)",
+      };
 
     default:
       return { submitted: false, reason: `unknown action type: ${action.type}` };
@@ -1108,60 +1251,16 @@ function verifyPendingActions(g: ReturnType<typeof globalCache>, ctx: TickContex
           retryable,
         );
         table.set(key, newRecord);
+        // 验证期烧穿同样走转移点计数（attempts 烧满 → terminal）。
+        recordTerminalTransitionOnce(
+          newRecord,
+          `verification: no improvement after ${elapsed}t`,
+          tick,
+        );
 
         // 检查是否需要 Escalation
         if (newRecord.state === "failed" || newRecord.state === "terminal") {
-          const escalation = evaluateEscalation({
-            failedRecord: newRecord,
-            failureNode: {
-              id: record.failureId,
-              domain: record.domain,
-              severity: "error",
-              description: "",
-              detectedAt: record.submittedAt,
-            } as FailureNode,
-            allFailures: [],
-            tick,
-          });
-
-          if (escalation.shouldEscalate) {
-            // 清单进 Memory、事件进环 —— 两者都是为了让这件事**活过下一次部署**：
-            // 判它的那张表是 heap，只写日志的话，换码之后"哪项恢复反复失败"就查无实据。
-            const escRoom = newRecord.room ?? GLOBAL_ROOM;
-            const esc = upsertEscalation(Memory.kernel?.escalations, {
-              room: escRoom,
-              domain: newRecord.domain,
-              actionType: newRecord.type,
-              tick,
-              attempts: newRecord.attempts,
-              terminal: newRecord.state === "terminal",
-            });
-            // 终态归档（2026-11-21 批次 3，立案 #10）：terminal 且 repeats 达阈值的条目
-            // 移出清单停止累积 —— 线上实证 terminal_trade repeats=177 仍持续增长。
-            // 归档不撤证据：明细在事件环，复发时从 1 重新计数保持证据新鲜有界。
-            const arch = archiveTerminalEscalations(esc.list);
-            if (Memory.kernel) Memory.kernel.escalations = arch.list;
-            if (arch.archived.length > 0) {
-              log.info(
-                "recovery",
-                `[${tick}] recovery: ARCHIVED ${arch.archived.length} terminal escalation(s)` +
-                  ` (${arch.archived.map(a => `${a.room}/${a.actionType}`).join(",")})`,
-              );
-            }
-            if (esc.shouldEmit) {
-              recordTyped(EventKind.RecoveryEscalation, escRoom, {
-                attempts: newRecord.attempts,
-                terminal: newRecord.state === "terminal" ? 1 : 0,
-                repeats: esc.repeats,
-              });
-            }
-            log.info(
-              "recovery",
-              `[${tick}] recovery: ESCALATION ${record.type}` +
-                ` domain=${record.domain} reason="${escalation.reason}"` +
-                ` corr=${record.correlationId} repeats=${esc.repeats}`,
-            );
-          }
+          maybeRecordEscalation(newRecord, tick);
 
           // 检查是否需要标记为不可恢复
           if (newRecord.state === "terminal") {
@@ -1192,6 +1291,8 @@ function verifyPendingActions(g: ReturnType<typeof globalCache>, ctx: TickContex
           // 超时 — 标记失败
           const newRecord = markFailed(record, tick, "no progress after 200t", true);
           table.set(key, newRecord);
+          // 无进展超时也可能烧穿（attempts 已满时 markFailed 落 terminal）。
+          recordTerminalTransitionOnce(newRecord, "no progress after 200t", tick);
         }
         break;
     }
@@ -1335,128 +1436,166 @@ function countActiveRecoveries(table: RecoveryActionTable): number {
 // ─── War Abort Signal 消费 ──────────────────
 
 /**
- * 消费 globalCache.warAbortSignals，通过纯函数转换为 RecoveryAction。
-
+ * 侦读 globalCache.warAbortSignals（单槽，纯读不改状态）并转换为 RecoveryAction。
+ *
  * 幂等性机制（双层去重）：
- *   1. tick 级去重：lastConsumedAbortTick 确保同一 tick 不重复消费
+ *   1. tick 级去重：lastConsumedAbortTick（ack 时置位）确保已处理过的信号不再消费
  *   2. domain 级去重：recoveryIdempotencyKey 确保同一 sponsor+reason
  *      不重复提交（lifecycle cooldown 机制）
-
+ *
  * 边界：
- *   - 不直接读 Military 内部状态
  *   - 只读 globalCache.warAbortSignals（Military 写入的公开信号）
  *   - 通过 domain 纯函数 mapAbortSignalsToRecoveryActions 转换
  *   - 不执行 Recovery（只产出 Action，由 translateAndSubmit 执行）
-
- * @param g globalCache
- * @param tick 当前 tick
- * @returns 转换后的 RecoveryAction 列表
+ *
+ * @returns signal + 转换结果（action 可为 null）；无待消费信号返回 undefined。
+ * ack 由调用方在动作处理到终态后调用 ackWarAbortSignal —— 提交上限截断时
+ * 信号留槽重试，不丢。
  */
-function consumeWarAbortSignals(g: ReturnType<typeof globalCache>, tick: number): RecoveryAction[] {
+function peekWarAbortSignal(
+  g: ReturnType<typeof globalCache>,
+  tick: number,
+): { signal: WarAbortSignal; action: RecoveryAction | null } | undefined {
   const signal = g.warAbortSignals;
-  if (!signal) return [];
-
-  // tick 级幂等：同一 tick 不重复消费
-  if (signal.tick === lastConsumedAbortTick) return [];
-
+  if (!signal) return undefined;
+  // tick 级幂等：ack 过的信号不再消费
+  if (signal.tick === lastConsumedAbortTick) return undefined;
   // 只消费当前或更早 tick 写入的信号（不消费未来信号）
-  if (signal.tick > tick) return [];
-
-  // 标记为已消费
-  lastConsumedAbortTick = signal.tick;
-
+  if (signal.tick > tick) return undefined;
   // 通过 domain 纯函数转换
-  const actions = mapAbortSignalsToRecoveryActions([signal as WarAbortSignal]);
+  const action = mapAbortSignalsToRecoveryActions([signal as WarAbortSignal])[0] ?? null;
+  return { signal, action };
+}
 
-  // 记录 Decision Trace 事件
-  if (actions.length > 0) {
-    const action = actions[0]!;
-    // outcomeCode=-1 是 Recovery 触发的特殊编码
-    recordTyped(EventKind.WarOutcome, signal.targetRoom, {
-      outcomeCode: -1,
-      spawned: signal.spawned,
-      reasonCode: actions.length,
-    });
-    log.info(
-      "recovery",
-      `[${tick}] recovery: WAR_ABORT consumed` +
-        ` reason=${signal.reason} outcome=${signal.outcome}` +
-        ` sponsor=${signal.sponsor} target=${signal.targetRoom}` +
-        ` → action=${action.type} priority=${action.priority}` +
-        ` urgent=${action.urgent}`,
-    );
-  }
-
-  // 消费后清除信号（防止下一 tick 重复消费）
+/**
+ * ack 一条 war 止损信号：置 tick 级去重标记、清单槽、记录 WarOutcome 事件。
+ * 仅在动作处理到终态（提交成功 / auto_resolve ack / 终态失败）后调用；
+ * 信号有效但映射不出动作时也由调用方立即 ack（防单槽永久占位）。
+ */
+function ackWarAbortSignal(g: ReturnType<typeof globalCache>, tick: number): void {
+  const signal = g.warAbortSignals;
+  if (!signal) return;
+  lastConsumedAbortTick = signal.tick;
   g.warAbortSignals = undefined;
-
-  return actions;
+  // outcomeCode=-1 是 Recovery 触发的特殊编码
+  recordTyped(EventKind.WarOutcome, signal.targetRoom, {
+    outcomeCode: -1,
+    spawned: signal.spawned,
+    reasonCode: 1,
+  });
+  log.info(
+    "recovery",
+    `[${tick}] recovery: WAR_ABORT acked` +
+      ` reason=${signal.reason} outcome=${signal.outcome}` +
+      ` sponsor=${signal.sponsor} target=${signal.targetRoom}`,
+  );
 }
 
 // ─── Tactical Abort Signal 消费 ──────────────────
 
+/** tactical 止损信号队列与 ack 账本（globalCache 堆层扩展，global reset 同生共死）。 */
+interface TacticalAbortQueueCache {
+  tacticalAbortSignals?: TacticalAbortSignal[];
+  /** 已处理的 signalId → ack tick。有界：消费时按 TTL 清理过期 ack。 */
+  tacticalAbortAckIds?: Map<string, number>;
+}
+
+/** tactical 信号入队后的最大存活窗口（tick）：与生产侧 tactical-runtime 的队列
+ * TTL 同一窗口量级 —— 超窗信号按过期 ack 丢弃（战场状态已过时）。 */
+const TACTICAL_SIGNAL_TTL_TICKS = 200;
+
+/** 消费条目：转换出的动作 + 来源信号标记（处理到终态后 ack 用）。 */
+interface RecoveryEntry {
+  action: RecoveryAction;
+  /** tactical 队列来源的信号 id（ack 账本键）。 */
+  signalId?: string;
+  /** warAbortSignals 单槽来源（ack = 置 lastConsumedAbortTick 并清槽）。 */
+  war?: boolean;
+}
+
 /**
- * 消费 globalCache.tacticalAbortSignals，转换为 WarAbortSignal 格式后走同一管线。
-
- * Tactical Runtime System 将 TacticalAbortSignal 写入 globalCache.tacticalAbortSignals，
- * 本函数负责将其桥接到 warAbortSignals 管线（复用 mapAbortSignalsToRecoveryActions）。
-
- * 边界：
- *   - 只读 tacticalAbortSignals（Tactical Runtime 写入的公开信号）
- *   - 转换为 WarAbortSignal 格式后复用既有管线
- *   - 幂等性：通过 signalId 去重
+ * 消费 globalCache.tacticalAbortSignals —— 有界队列 + signalId ack（at-least-once）。
+ *
+ * 原实现是「每 run 清空即失」：tactical-runtime 每 run 重置列表、本系统 interval=10，
+ * 相位因 CPU 跳拍错开时未消费的信号直接丢失。现在：
+ * - 未 ack 的信号留队（生产侧不再清空，队列由生产侧 TTL/容量维持有界）；
+ * - 动作提交成功或落终态后由 run 循环 ack；可重试失败不 ack，下个 run 重试；
+ * - 超过 TTL 的信号按过期 ack 丢弃（不再转换）。
+ *
+ * 房间维度取 signal.sponsorRoom / signal.targetRoom 显式字段 —— 禁止从
+ * operationId 按位置猜房名（形状未经约定，必然读错；显式字段由生产侧填充）。
  */
-function consumeTacticalAbortSignals(
-  g: ReturnType<typeof globalCache> & { tacticalAbortSignals?: TacticalAbortSignal[] },
-  tick: number,
-): RecoveryAction[] {
+function consumeTacticalAbortSignals(g: GlobalCache & TacticalAbortQueueCache): RecoveryEntry[] {
   const signals = g.tacticalAbortSignals;
   if (!signals || signals.length === 0) return [];
 
-  const consumed = new Set<string>();
-  const warSignals: WarAbortSignal[] = [];
+  const acks = (g.tacticalAbortAckIds ??= new Map<string, number>());
+  const now = Game.time;
+  for (const [id, at] of acks) {
+    if (now - at > TACTICAL_SIGNAL_TTL_TICKS) acks.delete(id);
+  }
 
+  const pending: TacticalAbortSignal[] = [];
+  const entries: RecoveryEntry[] = [];
   for (const sig of signals) {
-    if (consumed.has(sig.signalId)) continue;
-    consumed.add(sig.signalId);
-
-    // TacticalAbortReason → WarAbortSignal.reason 映射
-    const reasonMap: Record<string, string> = {
-      SQUAD_BROKEN: "ATTRITION",
-      HEALER_LOST: "ATTRITION",
-      ENEMY_CAPABILITY_SURGE: "ATTRITION",
-      INTEL_STALE: "PLAN_TIMEOUT",
-      LOGISTICS_FAILURE: "ATTRITION",
-      CASUALTY_EXCEEDED: "ATTRITION",
-      OBJECTIVE_UNACHIEVABLE: "NO_TARGET",
-      AUTHORIZATION_REVOKED: "POSTURE",
-    };
-
-    warSignals.push({
-      tick: sig.tick,
-      reason: reasonMap[sig.reason] ?? "ATTRITION",
-      targetRoom: sig.operationId.replace("war-", ""),
-      sponsor: "",
-      spawned: 0,
-      outcome: "unknown",
-      operationId: sig.operationId,
-    });
+    if (acks.has(sig.signalId)) continue; // 已处理 — ack 幂等
+    if (now - sig.tick > TACTICAL_SIGNAL_TTL_TICKS) {
+      // 过期 — ack 丢弃：转换出来也是过期决策，且防坏信号无限占队。
+      acks.set(sig.signalId, now);
+      continue;
+    }
+    const action = bridgeTacticalAbortSignal(sig);
+    if (!action) {
+      // 缺房间维度或无匹配映射 — 转换结果是永久的（无动作可做），ack 防重扫。
+      log.warn(
+        "recovery",
+        `[${now}] recovery: TACTICAL_ABORT dropped (no bridgeable action)` +
+          ` op=${sig.operationId} reason=${sig.reason}`,
+      );
+      acks.set(sig.signalId, now);
+      continue;
+    }
+    entries.push({ action, signalId: sig.signalId });
+    pending.push(sig); // 未 ack — 留队等待处理结果
   }
+  g.tacticalAbortSignals = pending;
+  return entries;
+}
 
-  // 消费后清除
-  g.tacticalAbortSignals = [];
+/** 单条 tactical 信号 → WarAbortSignal（复用既有映射管线）。 */
+function bridgeTacticalAbortSignal(sig: TacticalAbortSignal): RecoveryAction | null {
+  if (!sig.sponsorRoom || !sig.targetRoom) return null;
+  // TacticalAbortReason → WarAbortSignal.reason 映射
+  const reasonMap: Record<string, string> = {
+    SQUAD_BROKEN: "ATTRITION",
+    HEALER_LOST: "ATTRITION",
+    ENEMY_CAPABILITY_SURGE: "ATTRITION",
+    INTEL_STALE: "PLAN_TIMEOUT",
+    LOGISTICS_FAILURE: "ATTRITION",
+    CASUALTY_EXCEEDED: "ATTRITION",
+    OBJECTIVE_UNACHIEVABLE: "NO_TARGET",
+    AUTHORIZATION_REVOKED: "POSTURE",
+  };
+  return (
+    mapAbortSignalsToRecoveryActions([
+      {
+        tick: sig.tick,
+        reason: reasonMap[sig.reason] ?? "ATTRITION",
+        targetRoom: sig.targetRoom,
+        sponsor: sig.sponsorRoom,
+        spawned: 0,
+        outcome: "unknown",
+        operationId: sig.operationId,
+      },
+    ])[0] ?? null
+  );
+}
 
-  if (warSignals.length === 0) return [];
-
-  const actions = mapAbortSignalsToRecoveryActions(warSignals);
-
-  if (actions.length > 0) {
-    log.info(
-      "recovery",
-      `[${tick}] recovery: TACTICAL_ABORT consumed` +
-        ` count=${warSignals.length} → actions=${actions.length}`,
-    );
-  }
-
-  return actions;
+/** ack 一条 tactical 信号（处理到终态后调用；幂等 — 重复 ack 无副作用）。 */
+function ackTacticalSignal(
+  g: GlobalCache & TacticalAbortQueueCache,
+  signalId: string,
+  tick: number,
+): void {
+  (g.tacticalAbortAckIds ??= new Map<string, number>()).set(signalId, tick);
 }

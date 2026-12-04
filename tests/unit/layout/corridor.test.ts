@@ -63,8 +63,6 @@ function mockSnapshot(overrides?: Partial<RoomSnapshot>): RoomSnapshot {
   };
 }
 
-const fakeRoom = {} as Room;
-
 // ── collectCorridorEndpoints ──
 describe("Corridor — collectCorridorEndpoints", () => {
   it("returns empty when no spawn (no core anchor)", () => {
@@ -117,13 +115,7 @@ describe("Corridor — planCorridorRoads", () => {
       { x: 21, y: 21 },
       { x: 22, y: 22 },
     ];
-    const roads = planCorridorRoads(
-      fakeRoom,
-      corridorSnapshot(),
-      1000,
-      DEFAULT_CORRIDOR_OPTIONS,
-      pathFn,
-    );
+    const roads = planCorridorRoads(corridorSnapshot(), 1000, DEFAULT_CORRIDOR_OPTIONS, pathFn);
     expect(roads).toEqual([
       { x: 20, y: 20, roomName: "W1N1" },
       { x: 21, y: 21, roomName: "W1N1" },
@@ -144,7 +136,7 @@ describe("Corridor — planCorridorRoads", () => {
       { x: 21, y: 21 }, // 已有 road — 跳过
       { x: 22, y: 22 },
     ];
-    const roads = planCorridorRoads(fakeRoom, snapshot, 1000, DEFAULT_CORRIDOR_OPTIONS, pathFn);
+    const roads = planCorridorRoads(snapshot, 1000, DEFAULT_CORRIDOR_OPTIONS, pathFn);
     expect(roads.map(r => `${r.x},${r.y}`)).toEqual(["20,20", "22,22"]);
   });
 
@@ -161,13 +153,7 @@ describe("Corridor — planCorridorRoads", () => {
             { x: 20, y: 20 },
             { x: 15, y: 15 },
           ]; // source container 走廊
-    const roads = planCorridorRoads(
-      fakeRoom,
-      corridorSnapshot(),
-      1000,
-      DEFAULT_CORRIDOR_OPTIONS,
-      pathFn,
-    );
+    const roads = planCorridorRoads(corridorSnapshot(), 1000, DEFAULT_CORRIDOR_OPTIONS, pathFn);
     const keys = roads.map(r => `${r.x},${r.y}`);
     // 只包含第一条走廊的路径，不包含第二条走廊的 15,15。
     expect(keys).toContain("20,20");
@@ -182,13 +168,7 @@ describe("Corridor — planCorridorRoads", () => {
       { x: 3, y: 3 },
       { x: 4, y: 4 },
     ];
-    const roads = planCorridorRoads(
-      fakeRoom,
-      corridorSnapshot(),
-      1000,
-      { maxRoadsPerCycle: 2 },
-      pathFn,
-    );
+    const roads = planCorridorRoads(corridorSnapshot(), 1000, { maxRoadsPerCycle: 2 }, pathFn);
     expect(roads).toHaveLength(2);
   });
 
@@ -198,20 +178,13 @@ describe("Corridor — planCorridorRoads", () => {
       { x: 49, y: 49 }, // 越界
       { x: 20, y: 20 },
     ];
-    const roads = planCorridorRoads(
-      fakeRoom,
-      corridorSnapshot(),
-      1000,
-      DEFAULT_CORRIDOR_OPTIONS,
-      pathFn,
-    );
+    const roads = planCorridorRoads(corridorSnapshot(), 1000, DEFAULT_CORRIDOR_OPTIONS, pathFn);
     expect(roads).toEqual([{ x: 20, y: 20, roomName: "W1N1" }]);
   });
 
   it("returns empty when there are no corridor endpoints", () => {
     const pathFn: PathFn = () => [{ x: 20, y: 20 }];
     const roads = planCorridorRoads(
-      fakeRoom,
       mockSnapshot({ spawns: [] }),
       1000,
       DEFAULT_CORRIDOR_OPTIONS,

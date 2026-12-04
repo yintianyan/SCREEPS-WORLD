@@ -122,30 +122,6 @@ export function buildCorridorCostMatrix(
   return cost;
 }
 
-/** 默认 PathFinder 实现（运行时用）；单测通过注入 pathFn 绕过 Screeps 全局。 */
-export function defaultPathFn(
-  snapshot: RoomSnapshot,
-  room: Room,
-  protectedPositions?: ReadonlySet<number>,
-): PathFn {
-  // 每规划周期只构建一次 CostMatrix（旧实现每走廊对构建一次，N 对 = N 次 50x50 扫描）。
-  const cost = buildCorridorCostMatrix(snapshot, room, protectedPositions);
-  return (from, to) => {
-    const fromPos = new RoomPosition(from.x, from.y, from.roomName);
-    const toPos = new RoomPosition(to.x, to.y, to.roomName);
-    const ret = PathFinder.search(
-      fromPos,
-      { pos: toPos, range: 1 },
-      {
-        plainCost: 2,
-        swampCost: 10,
-        roomCallback: () => cost,
-      },
-    );
-    return ret.path.map(p => ({ x: p.x, y: p.y }));
-  };
-}
-
 /**
  * 规划走廊路 — 每次只铺最高优先级的一条，前一条建完再规划下一条：
  * 全量铺会涌入 30-40 条 road 淹没 buildQueue、抢占 builder 工时导致
@@ -158,16 +134,16 @@ export function defaultPathFn(
  * 结构占用只做 occupied 过滤、不触发失效（局部重算无意义，整体重算更优）。
 
  * @param anchor 锚点位置（缓存失效条件之一；不传则不缓存，保证单测确定性）
- * @param pathFn PathFinder 注入（单测用）；protectedPositions 蓝图未来格
+ * @param pathFn 寻路函数注入（必填）：domain 层不直调 PathFinder.search（架构
+ *   纯度守卫 + 帝国预算覆盖）—— 运行时由 system 层（layout-planner）注入基于
+ *   kernel/path-budget 的实现，单测注入确定性 stub
  * @param cacheStore 【D-2 修复】路径缓存接口（由 system 层注入，domain 不再直读 globalCache）
  */
 export function planCorridorRoads(
-  room: Room,
   snapshot: RoomSnapshot,
   tick: number,
   options: CorridorRoadOptions = DEFAULT_CORRIDOR_OPTIONS,
-  pathFn?: PathFn,
-  protectedPositions?: ReadonlySet<number>,
+  pathFn: PathFn,
   anchor?: { x: number; y: number },
   cacheStore?: CorridorPathCacheStore,
 ): { x: number; y: number; roomName: string }[] {
@@ -177,24 +153,22 @@ export function planCorridorRoads(
   const pair = pairs[0]!;
   const pairKey = `${pair.from.x},${pair.from.y}→${pair.to.x},${pair.to.y}`;
 
-  // 路径缓存查询（仅当 anchor 提供且 cacheStore 注入时启用）。
+  // 路径缓存查询（仅当 anchor 提供且 cacheStore 注入时启用；计算走注入的 pathFn）。
   let path: { x: number; y: number }[];
-  if (anchor && !pathFn && cacheStore) {
+  if (anchor && cacheStore) {
     path = getCachedOrComputePath(
       snapshot.roomName,
       pairKey,
       pair,
       anchor,
       snapshot,
-      room,
-      tick!,
-      protectedPositions,
+      tick,
+      pathFn,
       cacheStore,
     );
   } else {
-    // 单测注入 pathFn 或无 anchor 时不走缓存（保证测试确定性）。
-    const fn = pathFn ?? defaultPathFn(snapshot, room, protectedPositions);
-    path = fn(pair.from, pair.to);
+    // 无 anchor 或无 cacheStore 时不走缓存（保证单测确定性）。
+    path = pathFn(pair.from, pair.to);
   }
 
   // 已占用格：不能在其上修路，也不重复入队。
@@ -241,15 +215,13 @@ function getCachedOrComputePath(
   pair: CorridorPair,
   anchor: { x: number; y: number },
   snapshot: RoomSnapshot,
-  room: Room,
   tick: number,
-  protectedPositions?: ReadonlySet<number>,
+  pathFn: PathFn,
   cacheStore?: CorridorPathCacheStore,
 ): { x: number; y: number }[] {
   if (!cacheStore) {
     // 无缓存接口（单测路径）— 直接计算
-    const fn = defaultPathFn(snapshot, room, protectedPositions);
-    return fn(pair.from, pair.to);
+    return pathFn(pair.from, pair.to);
   }
   cacheStore.ensureMap();
   const cached = cacheStore.get(roomName);
@@ -266,9 +238,8 @@ function getCachedOrComputePath(
     return cached!.path;
   }
 
-  // 未命中或失效 → PathFinder 计算。
-  const fn = defaultPathFn(snapshot, room, protectedPositions);
-  const path = fn(pair.from, pair.to);
+  // 未命中或失效 → 注入的 pathFn 计算（运行时=受帝国预算约束的实现）。
+  const path = pathFn(pair.from, pair.to);
 
   const entry: CorridorPathCacheEntry = {
     pairKey,

@@ -144,6 +144,20 @@ export function computeUpgradeFeedCap(
 }
 
 /**
+ * 帝国合计储量 = 当前自有房 economy.cr（storage+terminal+link 能量水位）之和。
+ * 只认本 tick 的 owned snapshots —— Memory.rooms 里的失守/释放残留快照不参与，
+ * 避免过期数据虚高"帝国有闲置储量"信号（消费方 isBuilderElasticityExempt）。
+ * 每 tick 在 owned snapshot 循环外调用一次；@internal 导出仅供单元测试。
+ */
+export function sumEmpireStoredEnergy(snapshots: Iterable<RoomSnapshot>): number {
+  let sum = 0;
+  for (const snapshot of snapshots) {
+    sum += Memory.rooms[snapshot.roomName]?.economy?.cr ?? 0;
+  }
+  return sum;
+}
+
+/**
  * 孵化管理器 — 唯一调用 spawnCreep 的模块。
 
  * 优先级请求；处理 P0 恢复、body 降级和重试限制。
@@ -176,6 +190,13 @@ export const spawnManagerSystem: System = {
       const key = `${ref.home}:${ref.remoteTarget}`;
       remoteEconomyCrewCounts.set(key, (remoteEconomyCrewCounts.get(key) ?? 0) + 1);
     }
+
+    // 帝国合计储量一次化：原先每房构建 RoomDemandContext 时都对 Memory.rooms 全表
+    // reduce 一遍（O(R×M)），现在 owned snapshot 循环外算一次（O(R)）。口径收紧为
+    // 只累加当前自有房的 economy.cr（storage+terminal+link 能量水位，写入者=economy
+    // 系统每拍刷新）—— 失守/释放房留在 Memory 里的过期快照不再虚高"帝国有闲置
+    // 储量"信号（消费方 isBuilderElasticityExempt 依据它豁免 builder 收缩闸）。
+    const empireStoredEnergy = sumEmpireStoredEnergy(ctx.snapshots());
 
     for (const snapshot of ctx.snapshots()) {
       const roomMem = Memory.rooms[snapshot.roomName];
@@ -330,11 +351,8 @@ export const spawnManagerSystem: System = {
         homeMiningActive: roomMem?.homeMiningActive,
         // 【G-J 合规】churn 冻结表注入（写者=本系统 cleanQueue；domain 不触 Memory）。
         churnFreezeUntil: roomMem?.churnFreezeUntil as Record<string, number> | undefined,
-        // 帝国合计储量注入（数据源=各房 economy.cr＝storage+terminal+link 水位；domain 不触 Memory）。
-        empireStoredEnergy: Object.keys(Memory.rooms).reduce(
-          (sum, rn) => sum + (Memory.rooms[rn]?.economy?.cr ?? 0),
-          0,
-        ),
+        // 帝国合计储量注入（循环外一次汇总，见上方 empireStoredEnergy；domain 不触 Memory）。
+        empireStoredEnergy,
         // 【G-J 合规】建造 backlog 注入（数据源=construction-manager 维护的 RoomMemory.buildQueue；本系统为读者）。
         buildQueueBacklog:
           (roomMem?.buildQueue as readonly { state?: string }[] | undefined)?.filter(

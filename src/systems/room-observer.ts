@@ -1,4 +1,5 @@
 import type { Priority, System, TickContext } from "../kernel/contracts";
+import { budgetedPathSearch } from "../kernel/path-budget";
 import { summarizeTerrain } from "../domain/layout/terrain-intel";
 import { classifyRoomByName, highwayRoomNamesInRange } from "../domain/intel";
 import type { ColonyPhase } from "../domain/economy/phase";
@@ -512,11 +513,16 @@ function backfillPathCost(homeRoom: string): void {
     if (!neighbor) continue;
     const entry = getRoomIntel(neighbor);
     if (!entry || entry.payload.kind !== "normal" || entry.payload.pathCost !== undefined) continue;
-    const result = PathFinder.search(
+    // intel 档沿用本调用点原有显式 maxOps=4000（评审修正：optional 档已回归
+    // 引擎缺省 2000 对齐 road-planner 原行为，观察器不做静默提额）。
+    const result = budgetedPathSearch(
       anchor.pos,
       { pos: new RoomPosition(25, 25, neighbor), range: 15 },
-      { plainCost: 1, swampCost: 5, maxRooms: 2, maxOps: 4000 },
+      "intel",
+      { plainCost: 1, swampCost: 5, maxRooms: 2 },
     );
+    // 帝国预算拒签 → 本轮跳过：pathCost 保持未评估，下次刷新重试（观测可延后，不可挤占逃生预算）。
+    if (!result) return;
     const payload: RoomIntel = {
       ...entry.payload,
       pathCost: result.incomplete

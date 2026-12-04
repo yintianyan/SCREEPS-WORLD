@@ -9,24 +9,6 @@ import type { RoomSnapshot } from "../../../src/kernel/contracts";
 import { globalCache, type CorridorPathCacheEntry } from "../../../src/kernel/global-cache";
 import { mockPos, resetGlobals } from "../../support/factories";
 
-// ─── 房间 mock ──────────────────────────────────────────────
-// buildCorridorCostMatrix 需要 room.getTerrain()；
-// defaultPathFn 需要 new RoomPosition（已在 tests/setup.ts 全局 mock）。
-
-interface MockTerrain {
-  get: (x: number, y: number) => number;
-}
-
-function mockTerrain(walls: ReadonlySet<string> = new Set()): MockTerrain {
-  return {
-    get: (x: number, y: number) => (walls.has(`${x},${y}`) ? 1 : 0),
-  };
-}
-
-function mockRoom(): Room {
-  return { getTerrain: () => mockTerrain() } as unknown as Room;
-}
-
 // ─── snapshot 工厂 ───────────────────────────────────────
 
 /** 【D-2 修复】测试用 cacheStore 实现 — 桥接 globalCache.corridorPathCache。 */
@@ -113,6 +95,21 @@ function mockSearch(): ReturnType<typeof vi.fn> {
   return fn;
 }
 
+/** 注入用 pathFn — 委托给全局 mock 的 PathFinder.search，spy 计数语义不变。
+ * （评审修正 3：domain 层不再内置 defaultPathFn，寻路必须显式注入。） */
+function makeSearchPathFn() {
+  return (
+    from: { x: number; y: number; roomName: string },
+    to: { x: number; y: number; roomName: string },
+  ) => {
+    const ret = (globalThis as any).PathFinder.search(
+      { x: from.x, y: from.y, roomName: from.roomName },
+      { pos: { x: to.x, y: to.y, roomName: to.roomName }, range: 1 },
+    ) as SearchReturnType;
+    return ret.path;
+  };
+}
+
 beforeEach(() => {
   resetGlobals();
   mockSearch();
@@ -120,19 +117,16 @@ beforeEach(() => {
 
 describe("走廊路缓存失效条件 — signature = pairKey + rcl + anchor", () => {
   it("缓存命中：相同 signature 第二次调用不触发 PathFinder.search", () => {
-    const room = mockRoom();
     const snapshot = snapshotFor(5);
     const anchor = { x: 25, y: 25 };
     const search = (globalThis as any).PathFinder.search as ReturnType<typeof vi.fn>;
 
     // 第一次调用：缓存未命中 → 计算 + 写入缓存。
     const first = planCorridorRoads(
-      room,
       snapshot,
       Game.time,
       DEFAULT_CORRIDOR_OPTIONS,
-      undefined,
-      undefined,
+      makeSearchPathFn(),
       anchor,
       makeTestCacheStore(),
     );
@@ -141,12 +135,10 @@ describe("走廊路缓存失效条件 — signature = pairKey + rcl + anchor", (
 
     // 第二次调用：signature 完全相同 → 命中缓存，不调用 search。
     const second = planCorridorRoads(
-      room,
       snapshot,
       Game.time,
       DEFAULT_CORRIDOR_OPTIONS,
-      undefined,
-      undefined,
+      makeSearchPathFn(),
       anchor,
       makeTestCacheStore(),
     );
@@ -155,19 +147,16 @@ describe("走廊路缓存失效条件 — signature = pairKey + rcl + anchor", (
   });
 
   it("pairKey 变化（端点消失）→ 缓存失效，重新计算", () => {
-    const room = mockRoom();
     const anchor = { x: 25, y: 25 };
     const search = (globalThis as any).PathFinder.search as ReturnType<typeof vi.fn>;
 
     // 第一次：有 controller container → 走廊对 (20,40)→(25,25)。
     const snap1 = snapshotFor(5);
     planCorridorRoads(
-      room,
       snap1,
       Game.time,
       DEFAULT_CORRIDOR_OPTIONS,
-      undefined,
-      undefined,
+      makeSearchPathFn(),
       anchor,
       makeTestCacheStore(),
     );
@@ -177,12 +166,10 @@ describe("走廊路缓存失效条件 — signature = pairKey + rcl + anchor", (
     // pairKey 不同 → 缓存失效 → 重新调用 search。
     const snap2 = snapshotFor(5, { controllerContainer: undefined });
     planCorridorRoads(
-      room,
       snap2,
       Game.time,
       DEFAULT_CORRIDOR_OPTIONS,
-      undefined,
-      undefined,
+      makeSearchPathFn(),
       anchor,
       makeTestCacheStore(),
     );
@@ -190,19 +177,16 @@ describe("走廊路缓存失效条件 — signature = pairKey + rcl + anchor", (
   });
 
   it("rcl 变化（升级）→ 缓存失效，重新计算", () => {
-    const room = mockRoom();
     const anchor = { x: 25, y: 25 };
     const search = (globalThis as any).PathFinder.search as ReturnType<typeof vi.fn>;
 
     // RCL5：缓存写入。
     const snapRcl5 = snapshotFor(5);
     planCorridorRoads(
-      room,
       snapRcl5,
       Game.time,
       DEFAULT_CORRIDOR_OPTIONS,
-      undefined,
-      undefined,
+      makeSearchPathFn(),
       anchor,
       makeTestCacheStore(),
     );
@@ -211,12 +195,10 @@ describe("走廊路缓存失效条件 — signature = pairKey + rcl + anchor", (
     // RCL6：rcl 字段变化 → 缓存失效（即使 pairKey 和 anchor 相同）。
     const snapRcl6 = snapshotFor(6);
     planCorridorRoads(
-      room,
       snapRcl6,
       Game.time,
       DEFAULT_CORRIDOR_OPTIONS,
-      undefined,
-      undefined,
+      makeSearchPathFn(),
       anchor,
       makeTestCacheStore(),
     );
@@ -224,18 +206,15 @@ describe("走廊路缓存失效条件 — signature = pairKey + rcl + anchor", (
   });
 
   it("anchor 变化（spawn 重建）→ 缓存失效，重新计算", () => {
-    const room = mockRoom();
     const snapshot = snapshotFor(5);
     const search = (globalThis as any).PathFinder.search as ReturnType<typeof vi.fn>;
 
     // 锚点 (25,25)：缓存写入。
     planCorridorRoads(
-      room,
       snapshot,
       Game.time,
       DEFAULT_CORRIDOR_OPTIONS,
-      undefined,
-      undefined,
+      makeSearchPathFn(),
       { x: 25, y: 25 },
       makeTestCacheStore(),
     );
@@ -243,12 +222,10 @@ describe("走廊路缓存失效条件 — signature = pairKey + rcl + anchor", (
 
     // 锚点变为 (26,25)（spawn 重建在新位置）：anchor 字段变化 → 缓存失效。
     planCorridorRoads(
-      room,
       snapshot,
       Game.time,
       DEFAULT_CORRIDOR_OPTIONS,
-      undefined,
-      undefined,
+      makeSearchPathFn(),
       { x: 26, y: 25 },
       makeTestCacheStore(),
     );
@@ -256,19 +233,16 @@ describe("走廊路缓存失效条件 — signature = pairKey + rcl + anchor", (
   });
 
   it("路径格被新建结构占用 → 缓存仍命中（occupied 过滤，不触发重算）", () => {
-    const room = mockRoom();
     const snapshot = snapshotFor(5);
     const anchor = { x: 25, y: 25 };
     const search = (globalThis as any).PathFinder.search as ReturnType<typeof vi.fn>;
 
     // 第一次调用：缓存写入。返回路径包含 (22,32)。
     const first = planCorridorRoads(
-      room,
       snapshot,
       Game.time,
       DEFAULT_CORRIDOR_OPTIONS,
-      undefined,
-      undefined,
+      makeSearchPathFn(),
       anchor,
       makeTestCacheStore(),
     );
@@ -283,12 +257,10 @@ describe("走廊路缓存失效条件 — signature = pairKey + rcl + anchor", (
       roads: [{ id: "road_22_32", pos: mockPos(22, 32), structureType: "road" } as any],
     });
     const second = planCorridorRoads(
-      room,
       snapWithStructure,
       Game.time,
       DEFAULT_CORRIDOR_OPTIONS,
-      undefined,
-      undefined,
+      makeSearchPathFn(),
       anchor,
       makeTestCacheStore(),
     );
@@ -302,19 +274,16 @@ describe("走廊路缓存失效条件 — signature = pairKey + rcl + anchor", (
   });
 
   it("global reset 清空 corridorPathCache → 重新计算", () => {
-    const room = mockRoom();
     const snapshot = snapshotFor(5);
     const anchor = { x: 25, y: 25 };
     const search = (globalThis as any).PathFinder.search as ReturnType<typeof vi.fn>;
 
     // 第一次：缓存写入。
     planCorridorRoads(
-      room,
       snapshot,
       Game.time,
       DEFAULT_CORRIDOR_OPTIONS,
-      undefined,
-      undefined,
+      makeSearchPathFn(),
       anchor,
       makeTestCacheStore(),
     );
@@ -326,12 +295,10 @@ describe("走廊路缓存失效条件 — signature = pairKey + rcl + anchor", (
 
     // 第二次：缓存丢失 → 重新计算。
     planCorridorRoads(
-      room,
       snapshot,
       Game.time,
       DEFAULT_CORRIDOR_OPTIONS,
-      undefined,
-      undefined,
+      makeSearchPathFn(),
       anchor,
       makeTestCacheStore(),
     );
@@ -339,32 +306,25 @@ describe("走廊路缓存失效条件 — signature = pairKey + rcl + anchor", (
   });
 
   it("无 anchor 时不走缓存（保持 pathFn 注入的确定性）", () => {
-    const room = mockRoom();
     const snapshot = snapshotFor(5);
     const search = (globalThis as any).PathFinder.search as ReturnType<typeof vi.fn>;
 
-    // 无 anchor + 无 pathFn → 走 defaultPathFn（调用 PathFinder.search）。
+    // 无 anchor → 不走缓存（getCachedOrComputePath 不被调用），直接计算。
     // 但不会写入缓存（anchor=undefined 时 getCachedOrComputePath 不被调用）。
     const first = planCorridorRoads(
-      room,
       snapshot,
       Game.time,
       DEFAULT_CORRIDOR_OPTIONS,
-      undefined,
-      undefined,
-      undefined,
+      makeSearchPathFn(),
     );
     expect(search).toHaveBeenCalledTimes(1);
 
-    // 第二次：仍无 anchor → 再次走 defaultPathFn（无缓存可命中）。
+    // 第二次：仍无 anchor → 再次直接计算（无缓存可命中）。
     const second = planCorridorRoads(
-      room,
       snapshot,
       Game.time,
       DEFAULT_CORRIDOR_OPTIONS,
-      undefined,
-      undefined,
-      undefined,
+      makeSearchPathFn(),
     );
     expect(search).toHaveBeenCalledTimes(2);
 
@@ -377,7 +337,6 @@ describe("走廊路缓存失效条件 — signature = pairKey + rcl + anchor", (
   });
 
   it("pathFn 注入时不走缓存（单测确定性）", () => {
-    const room = mockRoom();
     const snapshot = snapshotFor(5);
     const anchor = { x: 25, y: 25 };
     const search = (globalThis as any).PathFinder.search as ReturnType<typeof vi.fn>;
@@ -388,15 +347,7 @@ describe("走廊路缓存失效条件 — signature = pairKey + rcl + anchor", (
       { x: 12, y: 23 },
     ];
     const pathFn = () => injectedPath;
-    const result = planCorridorRoads(
-      room,
-      snapshot,
-      Game.time,
-      DEFAULT_CORRIDOR_OPTIONS,
-      pathFn,
-      undefined,
-      anchor,
-    );
+    const result = planCorridorRoads(snapshot, Game.time, DEFAULT_CORRIDOR_OPTIONS, pathFn, anchor);
 
     // PathFinder.search 不被调用（走注入的 pathFn）。
     expect(search).toHaveBeenCalledTimes(0);

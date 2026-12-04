@@ -3,6 +3,11 @@
 import { CONFIG } from "../../config";
 import { globalCache } from "../../kernel/global-cache";
 import { recordSkip } from "../../kernel/memory";
+import {
+  budgetedPathSearch,
+  tierForMovePriority,
+  type PathSearchTier,
+} from "../../kernel/path-budget";
 import { packPos, recordTraffic } from "./traffic";
 import {
   checkAndExecuteYield,
@@ -233,8 +238,59 @@ function structureCostCallback(roomName: string, matrix: CostMatrix): void {
   applyStaticBlockers(matrix, roomName);
 }
 
-// ─── 自适应 reusePath ───
+/** Screeps 方向编码 → (dx, dy)。TOP=1 顺时针到 TOP_LEFT=8。 */
+const DIRECTION_DELTAS: Record<number, readonly [number, number]> = {
+  [TOP]: [0, -1],
+  [TOP_RIGHT]: [1, -1],
+  [RIGHT]: [1, 0],
+  [BOTTOM_RIGHT]: [1, 1],
+  [BOTTOM]: [0, 1],
+  [BOTTOM_LEFT]: [-1, 1],
+  [LEFT]: [-1, 0],
+  [TOP_LEFT]: [-1, -1],
+};
 
+/**
+ * 落点可行走判定（地形 + 静态 blocker）：预算拒签/限频降级的直走回退只应
+ * 落在经验证安全的格子 —— 评审修正：纯几何方向可能朝墙/结构里撞，creep 会
+ * 持续顶墙浪费 intent。结构缓存取 cost ≥ 255（本仓不可通行约定）为阻挡；
+ * mock 环境缺地形/缓存 API 时保持旧行为（视为可行走）。
+ */
+function isTileWalkable(roomName: string, x: number, y: number): boolean {
+  const room = Game.rooms[roomName];
+  if (room && typeof room.getTerrain === "function") {
+    if (room.getTerrain().get(x, y) === TERRAIN_MASK_WALL) return false;
+  }
+  const entry = ensureStructureCache(roomName);
+  if (entry) {
+    const positions = entry.positions;
+    for (let i = 0; i < positions.length; i += 3) {
+      if (positions[i] === x && positions[i + 1] === y && (positions[i + 2] ?? 0) >= 255) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * 直走回退出口 — getDirectionTo 的一步移动，仅当落点可行走时才发 move intent；
+ * 落点是墙/静态 blocker 或出界时不出手（返回 ERR_NO_PATH 本 tick 停走），
+ * 下 tick 路径缓存/预算恢复后正常重算。
+ */
+function blindStepToward(creep: Creep, pos: RoomPosition, priority: number): ScreepsReturnCode {
+  const dir = creep.pos.getDirectionTo(pos);
+  if (dir === null) return ERR_NO_PATH;
+  const delta = DIRECTION_DELTAS[dir];
+  if (!delta) return registerMove(creep, dir, priority);
+  const nx = creep.pos.x + delta[0]!;
+  const ny = creep.pos.y + delta[1]!;
+  if (nx < 0 || nx > 49 || ny < 0 || ny > 49) return ERR_NO_PATH;
+  if (!isTileWalkable(creep.room.name, nx, ny)) return ERR_NO_PATH;
+  return registerMove(creep, dir, priority);
+}
+
+// ─── 自适应 reusePath ───
 function adaptiveReusePath(creep: Creep, target: RoomPosition): number {
   const range = creep.pos.getRangeTo(target);
   if (range <= 3) return 3;
@@ -389,9 +445,10 @@ function tryCorridorPath(creep: Creep, target: RoomPosition): ScreepsReturnCode 
 
   // 首个到该走廊的 creep — 计算主干路径（到区域边缘 range = CORRIDOR_ZONE_RADIUS+1）。
   const centerPos = new RoomPosition(center.x, center.y, creep.room.name);
-  const result = PathFinder.search(
+  const result = budgetedPathSearch(
     creep.pos,
     { pos: centerPos, range: CORRIDOR_ZONE_RADIUS + 1 },
+    tierForMovePriority(movePriorityFor(creep)),
     {
       plainCost: 2,
       swampCost: fatigueSwampCost(creep),
@@ -412,6 +469,7 @@ function tryCorridorPath(creep: Creep, target: RoomPosition): ScreepsReturnCode 
       },
     },
   );
+  if (!result) return undefined; // 预算拒签 — 落入后续共享缓存/统一单步出口降级。
 
   if (result.path.length > 0) {
     // 修复：incomplete 部分路径也写入 per-tick 共享缓存 — 旧实现 `!result.incomplete`
@@ -491,30 +549,28 @@ function computeAndPersistPath(
   targetPacked: number,
   structRevision: number,
   range = 1,
+  tier: PathSearchTier = "normal",
 ): RoomPosition[] | undefined {
-  const result = PathFinder.search(
-    creep.pos,
-    { pos, range },
-    {
-      plainCost: 2,
-      swampCost: fatigueSwampCost(creep),
-      maxRooms: CONFIG.movement.localMaxRooms,
-      roomCallback: (roomName: string): boolean | CostMatrix => {
-        const room = Game.rooms[roomName];
-        if (!room) return false;
-        const matrix = new PathFinder.CostMatrix();
-        const entry = ensureStructureCache(roomName);
-        if (entry) {
-          const positions = entry.positions;
-          for (let i = 0; i < positions.length; i += 3) {
-            matrix.set(positions[i]!, positions[i + 1]!, positions[i + 2]!);
-          }
+  const result = budgetedPathSearch(creep.pos, { pos, range }, tier, {
+    plainCost: 2,
+    swampCost: fatigueSwampCost(creep),
+    maxRooms: CONFIG.movement.localMaxRooms,
+    roomCallback: (roomName: string): boolean | CostMatrix => {
+      const room = Game.rooms[roomName];
+      if (!room) return false;
+      const matrix = new PathFinder.CostMatrix();
+      const entry = ensureStructureCache(roomName);
+      if (entry) {
+        const positions = entry.positions;
+        for (let i = 0; i < positions.length; i += 3) {
+          matrix.set(positions[i]!, positions[i + 1]!, positions[i + 2]!);
         }
-        applyStaticBlockers(matrix, roomName);
-        return matrix;
-      },
+      }
+      applyStaticBlockers(matrix, roomName);
+      return matrix;
     },
-  );
+  });
+  if (!result) return undefined; // 帝国预算拒签 — 调用方走降级（旧路径一步/直走）。
 
   if (result.path.length === 0) return undefined;
 
@@ -628,27 +684,39 @@ function registerStepViaPathfinder(
   const overBudget = budgetMax > 0 && !acquirePathBudget(creep.room.name, budgetMax);
 
   if (inCooldown || overBudget) {
-    // 限频降级：沿旧路径走一步（若有），旧路径空则 getDirectionTo 直走
+    // 限频降级：沿旧路径走一步（若有），旧路径空则经验证安全的直走
     // （plan 评审修正 1/2：路径耗尽但目标仍在同区块时直走而非原地等待）。
     if (overBudget) recordSkip("movement/path-budget");
     if (cached) {
       const nd = nextDirFromPath(creep, cached.path);
       if (nd !== undefined) return registerMove(creep, nd, priority);
     }
-    const dir = creep.pos.getDirectionTo(pos);
-    if (dir !== null) return registerMove(creep, dir, priority);
-    return ERR_NO_PATH;
+    return blindStepToward(creep, pos, priority);
   }
 
-  // 通过限频门 — 执行 PathFinder.search。
-  const path = computeAndPersistPath(creep, pos, targetPacked, rev, range);
+  // 通过限频门 — 执行 PathFinder.search（帝国预算：按意图优先级分请求等级）。
+  const path = computeAndPersistPath(
+    creep,
+    pos,
+    targetPacked,
+    rev,
+    range,
+    tierForMovePriority(priority),
+  );
   creep.memory.lastRepathAt = Game.time;
   if (path) {
     const nd = nextDirFromPath(creep, path);
     if (nd !== undefined) return registerMove(creep, nd, priority);
     delete cache[creep.name]; // 掉出路径 — 缓存失效，下 tick 重算。
+    return ERR_NO_PATH;
   }
-  return ERR_NO_PATH;
+  // 搜索无果或帝国预算拒签 — 与限频降级同语义：沿旧路径走一步（若有），
+  // 否则经验证安全的直走；避免预算紧张时全体 creep 同步原地冻结。
+  if (cached) {
+    const nd = nextDirFromPath(creep, cached.path);
+    if (nd !== undefined) return registerMove(creep, nd, priority);
+  }
+  return blindStepToward(creep, pos, priority);
 }
 
 /**
@@ -1069,7 +1137,14 @@ export function moveToTarget(
     if (budgetMax > 0 && !acquirePathBudget(creep.room.name, budgetMax)) {
       recordSkip("movement/path-budget");
     } else {
-      const path = computeAndPersistPath(creep, pos, targetPacked, structRevision, moveRange);
+      const path = computeAndPersistPath(
+        creep,
+        pos,
+        targetPacked,
+        structRevision,
+        moveRange,
+        tierForMovePriority(movePriorityFor(creep)),
+      );
       if (path) {
         getPathShareCache().set(cacheKey, path);
         const result = issuePathStep(creep, path);

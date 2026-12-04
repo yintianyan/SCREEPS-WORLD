@@ -22,6 +22,12 @@ import {
   type FailureNode,
 } from "../../domain/strategy/failure-propagation";
 import { prioritizeRecovery, type CooldownTable } from "../../domain/strategy/recovery-priority";
+// filterRequiresRoomActions（房间能力门，纯函数）：无房需房动作在规划层拦截，切断
+// executor 拒签死循环（私服实证 energy_redirect 3396 次）。拦截的观测写入
+// （structural_no_room）在系统层经 kernel/memory.recordRecoveryRejection 完成 ——
+// domain 纯度红线禁止 domain 层触碰 Memory。
+import { filterRequiresRoomActions } from "../../domain/strategy/recovery-lifecycle";
+import { recordRecoveryRejection } from "../../kernel/memory";
 import { E5_STALE_TICKS } from "../../kernel/expectations";
 import {
   computeAutonomyScore,
@@ -107,15 +113,24 @@ export const empireHealthSystem: System = {
       if (impact) impacts.set(rc.id, impact);
     }
 
-    // ── 7. 计算恢复优先级 ──
+    // ── 7. 计算恢复优先级（输出即过房间能力门）──
+    // filterRequiresRoomActions：无房 + 需房类型的动作在生成面拦截，不进队列 ——
+    // executor 的 GLOBAL_ROOM 跳过分支保留为纵深防御，但上游不再生产注定被拒的请求。
+    // 拦截留痕 structural_no_room（与执行拒签的 retryable 等分类区分，不创建执行记录）；
+    // failure 节点不受影响（诊断面完整保留）。
     const cooldowns = g.recoveryCooldowns ?? (new Map() as CooldownTable);
-    const recoveryActions = prioritizeRecovery(
-      activeFailures,
-      rootCauseIds,
-      impacts,
-      cooldowns,
-      tick,
+    const gate = filterRequiresRoomActions(
+      prioritizeRecovery(activeFailures, rootCauseIds, impacts, cooldowns, tick),
     );
+    for (const blocked of gate.blocked) {
+      recordRecoveryRejection(
+        blocked.type,
+        "structural_no_room",
+        `no room dimension: ${blocked.targetFailureId}`,
+        tick,
+      );
+    }
+    const recoveryActions = gate.kept;
 
     // ── 8. 自治指标计算 ──
     // 维护历史数据（heap）
@@ -433,6 +448,46 @@ function deriveCpuHealth(ctx: TickContext): DimensionResult {
 
 // ─── 活跃失败节点收集 ──────────────────────────────────────
 
+/**
+ * spawn 维度的房间归因：starvation 计数**唯一**最高的房。
+ * 归因纪律（用户批复约束 4）：唯一且有证据才给房名 —— 并列最高或全零/无数据
+ * 返回 undefined，调用方让动作落 structural_no_room 结构观测，不猜房名。
+ *
+ * @param entries 各房 starvation 计数
+ * @returns 唯一最高房名，或 undefined
+ */
+export function pickUniqueMaxStarvationRoom(
+  entries: readonly { room: string; count: number }[],
+): string | undefined {
+  const positive = entries.filter(e => e.count > 0);
+  if (positive.length === 0) return undefined;
+  const max = Math.max(...positive.map(e => e.count));
+  const top = positive.filter(e => e.count === max);
+  const first = top[0];
+  return top.length === 1 && first ? first.room : undefined;
+}
+
+/**
+ * network 维度的房间归因：worstDemandRoom + 双前置校验。
+ *
+ * 双校验的原因（防次生循环）：energy_redirect 的执行前置是"房有 storage 且无存活
+ * distributor"（recovery-execution submitEnergyRedirect L607-618）—— demand 节点
+ * 告诉我们哪里缺，但**不能执行**的缺口（无 storage 可调 / distributor 已在岗）不是
+ * 它的病灶，带房只会把 GLOBAL_ROOM 死循环换成 "no storage"/"distributor alive"
+ * 的 retryable 次生循环。校验在诊断侧完成，执行器契约不重复实现。
+ * 成本：每 100t 一次 O(creeps) 遍历（仅 network 维度 degraded/critical 时），
+ * 量级 <0.05 CPU/次。
+ */
+function networkAttributionRoom(g: ReturnType<typeof globalCache>): string | undefined {
+  const room = g.networkHealth?.worstDemandRoom;
+  if (!room) return undefined;
+  if (Game.rooms[room]?.storage === undefined) return undefined;
+  const hasLivingDistributor = Object.values(Game.creeps).some(
+    c => c.memory.role === "distributor" && c.memory.home === room,
+  );
+  return hasLivingDistributor ? undefined : room;
+}
+
 function collectActiveFailures(
   g: ReturnType<typeof globalCache>,
   ctx: TickContext,
@@ -441,15 +496,36 @@ function collectActiveFailures(
   const failures: FailureNode[] = [];
   const tick = ctx.tick;
 
+  // 房间归因（A 方向）：只对信号源自带房名归因的维度给房 —— logistics 的
+  // bottleneckRoom 是健康度计算的直接产物；network 走双校验；spawn 取唯一最高。
+  // 拿不到唯一可靠房间的维度（energy/mineral/threat/cpu/colony）不硬造房名，
+  // 动作落 GLOBAL_ROOM 由能力门拦成 structural_no_room 观测（B 方向）。
+  const roomByDomain = new Map<string, string>();
+  const lhRoom = g.logisticsHealth?.bottleneckRoom;
+  if (lhRoom) roomByDomain.set("logistics", lhRoom);
+  const nhRoom = networkAttributionRoom(g);
+  if (nhRoom) roomByDomain.set("network", nhRoom);
+  const spawnEntries: { room: string; count: number }[] = [];
+  for (const snap of ctx.snapshots()) {
+    const roomMem = Memory.rooms[snap.roomName] as RoomMemory & { spawnStarvationCount?: number };
+    if (roomMem?.spawnStarvationCount) {
+      spawnEntries.push({ room: snap.roomName, count: roomMem.spawnStarvationCount });
+    }
+  }
+  const spawnRoom = pickUniqueMaxStarvationRoom(spawnEntries);
+  if (spawnRoom) roomByDomain.set("spawn", spawnRoom);
+
   // 从健康度维度推导失败节点
   for (const dim of health.dimensions) {
     if (dim.level === "critical" || dim.level === "degraded") {
+      const domain = mapDimensionToDomain(dim.name);
       failures.push({
         id: `failure:${dim.name}:${tick}`,
-        domain: mapDimensionToDomain(dim.name),
+        domain,
         severity: dim.level === "critical" ? "critical" : "error",
         description: `${dim.name} health is ${dim.level}: ${dim.evidence}`,
         detectedAt: tick,
+        room: roomByDomain.get(domain),
       });
     }
   }
@@ -492,7 +568,7 @@ function collectActiveFailures(
     });
   }
 
-  // 从 logistics health 补充
+  // 从 logistics health 补充（房间归因同上：bottleneckRoom 有则带，无则 GLOBAL_ROOM 落能力门）
   const lh = g.logisticsHealth;
   if (lh && (lh.level === "critical" || lh.level === "degraded")) {
     failures.push({
@@ -501,10 +577,11 @@ function collectActiveFailures(
       severity: lh.level === "critical" ? "critical" : "warning",
       description: `Logistics health ${lh.level}: ${lh.message}`,
       detectedAt: tick,
+      room: lhRoom,
     });
   }
 
-  // 从 network health 补充
+  // 从 network health 补充（worstDemandRoom 已过双校验：有 storage 且无 distributor 在岗）
   const nh = g.networkHealth;
   if (nh && (nh.level === "critical" || nh.level === "degraded")) {
     failures.push({
@@ -513,6 +590,7 @@ function collectActiveFailures(
       severity: nh.level === "critical" ? "critical" : "warning",
       description: `Network health ${nh.level}`,
       detectedAt: tick,
+      room: nhRoom,
     });
   }
 

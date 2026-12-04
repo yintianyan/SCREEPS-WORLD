@@ -7,6 +7,7 @@ import { evaluateRoadCandidates } from "./road-policy";
 import {
   planCorridorRoads,
   type CorridorPathCacheStore,
+  type PathFn,
   DEFAULT_CORRIDOR_OPTIONS,
 } from "./corridor-roads";
 
@@ -36,6 +37,9 @@ export interface RoadPlanContext {
   readonly prevTraffic?: Record<string, number>;
   /** 【D-2 修复】走廊路路径缓存接口（由 system 层注入，domain 不再直读 globalCache）。 */
   readonly corridorCacheStore?: CorridorPathCacheStore;
+  /** 走廊寻路工厂（由 system 层注入，返回受帝国预算约束的 PathFn）—— domain
+   * 层不直调 PathFinder.search（架构纯度守卫 + 预算账本全覆盖，评审修正 3）。 */
+  readonly corridorPathFnFactory?: (protectedPositions?: ReadonlySet<number>) => PathFn;
   /** 【D-2 修复】蓝图受保护位置集合（走廊路不得占用未来结构位置）。 */
   readonly protectedPositionsFactory?: () => Set<number>;
   /**
@@ -135,12 +139,12 @@ export function planRoads(ctx: RoadPlanContext): BuildTask[] {
     }
 
     const corridorRoads = planCorridorRoads(
-      room,
       snapshot,
       ctx.tick,
       DEFAULT_CORRIDOR_OPTIONS,
-      undefined,
-      protectedPositions,
+      // 运行时由 system 层注入受预算约束的实现；缺省（单测未注入）时规划空转跳过
+      // —— 不回退到直调 PathFinder.search（预算账本必须全覆盖，评审修正 3）。
+      ctx.corridorPathFnFactory?.(protectedPositions) ?? (() => []),
       anchor,
       ctx.corridorCacheStore,
     );

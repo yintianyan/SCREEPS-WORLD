@@ -82,8 +82,12 @@ export const tacticalRuntimeSystem: System = {
     // 每 tick 重置 per-tick 数据
     g.tacticalRoleIntents.clear();
     g.tacticalDecisions = [];
-    g.tacticalAbortSignals = [];
     g.tacticalSupplyDemands = [];
+    // 止损信号是「有界队列」而非 per-tick 槽：消费者（recovery-execution，interval=10）
+    // 与本系统的 run 相位可能因 CPU 跳拍错开 —— 每 run 清空会把未消费的信号吞掉
+    // （跨 cadence 丢失）。队列由 pushAbortSignal 维持有界性（TTL + 容量上限），
+    // 消费方按 signalId ack 后清除。
+    pruneAbortSignalQueue(g, tick);
 
     // ── 2. 无 warPlan 时跳过（授权来源不存在） ──
     const plan = Memory.kernel?.warPlan;
@@ -170,9 +174,9 @@ export const tacticalRuntimeSystem: System = {
     //     evaluateTacticalAction 在 newState=ABORTED 时可能附带止损信号
     //     此处从 snapshot 提取（checkAbortConditions 在 domain 内已执行）
     if (decision.newState === "ABORTED") {
-      const abortSignal = extractAbortSignal(snapshot, decision, tick);
+      const abortSignal = extractAbortSignal(snapshot, decision, plan, tick);
       if (abortSignal) {
-        g.tacticalAbortSignals!.push(abortSignal);
+        pushAbortSignal(g, abortSignal);
         // tacticalAbortSignals 供 recovery-execution-system 消费
         // 不直接写 warAbortSignals（架构守卫：只有 recovery-execution-system / war-planner 可写）
         // recovery-execution-system 会读取 tacticalAbortSignals 并自行转换
@@ -225,6 +229,7 @@ function buildTacticalObjective(
     operationId: `war-${plan.targetRoom}`,
     warPosture: posture,
     targetRoom: plan.targetRoom,
+    sponsor: plan.sponsor,
     expiry,
     operationAborted,
     reason: "authorized by war plan",
@@ -574,6 +579,7 @@ function buildLifecycleAssessmentInput(
       operationId: record.operationId,
       warPosture: posture,
       targetRoom: record.targetRoom,
+      sponsor: plan.sponsor,
       expiry: tick + CONFIG.war.planTimeout,
       operationAborted: false,
       reason: "check",
@@ -623,10 +629,33 @@ function cleanupTerminalObjectives(g: GlobalCache & TacticalRuntimeCache, tick: 
 // 9. 止损信号提取
 // ═══════════════════════════════════════════════════════════
 
+/** 止损信号队列 TTL（tick）：消费者 interval=10，TTL 取 20 倍覆盖连续跳拍；
+ * 过期信号直接丢弃（战场状态已过时，转换出来也是过期决策）。 */
+const ABORT_SIGNAL_TTL_TICKS = 200;
+/** 队列容量上限 — 正常 < 3（一个 warPlan 一个 squad）；上限只防异常堆积。 */
+const ABORT_SIGNAL_QUEUE_CAP = 20;
+
+/** 入队止损信号（按 signalId 去重 + TTL/容量双向有界）。 */
+function pushAbortSignal(g: GlobalCache & TacticalRuntimeCache, signal: TacticalAbortSignal): void {
+  const queue = (g.tacticalAbortSignals ??= []);
+  if (queue.some(s => s.signalId === signal.signalId)) return;
+  // 容量上限：丢最老的（同 objective 的旧 abort 已被新 abort 取代语义覆盖）。
+  while (queue.length >= ABORT_SIGNAL_QUEUE_CAP) queue.shift();
+  queue.push(signal);
+}
+
+/** 队列维护：丢弃超过 TTL 的信号（消费者按 signalId ack，未 ack 且未过期的留存）。 */
+function pruneAbortSignalQueue(g: GlobalCache & TacticalRuntimeCache, tick: number): void {
+  const queue = g.tacticalAbortSignals;
+  if (!queue || queue.length === 0) return;
+  g.tacticalAbortSignals = queue.filter(s => tick - s.tick <= ABORT_SIGNAL_TTL_TICKS);
+}
+
 /** 从决策结果提取止损信号。 */
 function extractAbortSignal(
   snapshot: TacticalSnapshot,
   decision: TacticalDecision,
+  plan: NonNullable<KernelMemory["warPlan"]>,
   tick: number,
 ): TacticalAbortSignal | null {
   if (decision.newState !== "ABORTED") return null;
@@ -649,6 +678,9 @@ function extractAbortSignal(
     tick,
     detail: decision.reason,
     evidence: decision.evidence,
+    // 房间维度显式携带（来自 warPlan 投影）：消费者禁止从 operationId 猜房名。
+    sponsorRoom: plan.sponsor,
+    targetRoom: plan.targetRoom,
   };
 }
 

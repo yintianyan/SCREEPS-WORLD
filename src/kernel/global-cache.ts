@@ -21,6 +21,39 @@ export interface SafeModeCounters {
   guardMiss: number;
   /** 非 OK 返回码直方图，键 = String(返回码)。不写枚举名——本服码集合按记忆造会错。 */
   codes: Record<string, number>;
+  /** 触发判据命中、前置也齐，但被每 shard 全局仲裁让位给其他房间的次数（每 shard
+   * 同 tick 只能有一个 Safe Mode intent，落选不是故障，但必须可归因）。 */
+  suppressed: number;
+  /** 最近一次落选时的 winner 房间名（suppressed 的归因伴生列）。 */
+  lastWinner?: string;
+}
+
+/** PathFinder 帝国预算账本 — 全仓 search 入口的统一观测与额度记账。
+ * 累计计数（global reset 清零），消费侧按窗口做差：
+ * - requests/executed：wrapper 收到的请求数 vs 实际调用引擎的次数（差值=拒签）。
+ * - ops/cpu：result.ops 总和与 search 前后 Game.cpu.getUsed() 差值总和 ——
+ *   两列现场校准「1 op ≈ 0.001 CPU」的近似关系。
+ * - incomplete：incomplete 结果数（率 = incomplete/executed）。
+ * - deniedOps/deniedOpsByTier：帝国 ops 总预算拒签（按请求等级分桶）。
+ * - deniedReserve：因 commute 保留额度被拒签的 normal/optional/intel 次数
+ *   （deniedOps 的子集 —— 保留额度是 ops 总闸的子规则）。
+ * - deniedCpu/deniedCpuByTier：CPU 余量地板拒签（按请求等级分桶）。
+ * - opsThisTick/opsTick：当拍已消耗 ops（额度判定用），tick 变化时归零。
+ * - opsThisTickByTier：当拍已消耗 ops 按请求等级分桶（保留额度判定用）。 */
+export interface PathBudgetLedger {
+  requests: number;
+  executed: number;
+  ops: number;
+  cpu: number;
+  incomplete: number;
+  deniedOps: number;
+  deniedOpsByTier: Record<string, number>;
+  deniedReserve: number;
+  deniedCpu: number;
+  deniedCpuByTier: Record<string, number>;
+  opsThisTick: number;
+  opsTick: number;
+  opsThisTickByTier: Record<string, number>;
 }
 
 /**
@@ -184,6 +217,9 @@ export interface GlobalCache {
   observeBlacklist?: Record<string, number>;
   /** Safe mode 出口账本（写者 systems/military/tower-defense.ts，读者 telemetry-collector 的 flush）。 */
   safeModeLedger?: Record<string, SafeModeCounters>;
+  /** PathFinder 帝国预算账本（写者 kernel/path-budget.ts，读者 telemetry-collector
+   * flush ⇒ Memory.kernel.stats.pathBudget）。累计计数器：消费者做差读窗口增量。 */
+  pathBudgetLedger?: PathBudgetLedger;
   /** 遗留物回收账本（写者 creeps/engine/actions/pickup.ts，读者 telemetry-collector 的 flush）。 */
   remainsLootLedger?: Record<string, RemainsLootCounters>;
   /** 零容量遗留的盲点体量（写者 systems/room-snapshot.ts，读者同上）。 */
@@ -1166,6 +1202,7 @@ export function safeModeCounters(room: string): SafeModeCounters {
     tried: 0,
     guardMiss: 0,
     codes: {},
+    suppressed: 0,
   });
 }
 

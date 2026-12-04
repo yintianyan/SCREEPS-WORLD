@@ -162,7 +162,10 @@ describe("recovery-execution-system 消费 tacticalAbortSignals", () => {
   it("recovery-execution-system 在 run 中调用 consumeTacticalAbortSignals", () => {
     const f = resolve(SRC, "systems/room/recovery-execution-system.ts");
     const src = readFileSync(f, "utf8");
-    expect(src).toContain("const tacticalActions = consumeTacticalAbortSignals");
+    // 阶段 5 改造后：信号消费移到预算门之后（预算不足的 run 不吞信号），
+    // tactical 信号走有界队列 + signalId ack。
+    expect(src).toContain("const tacticalEntries = consumeTacticalAbortSignals");
+    expect(src).toContain("ackTacticalSignal");
   });
 });
 
