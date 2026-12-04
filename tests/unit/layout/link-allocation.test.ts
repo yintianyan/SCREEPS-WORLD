@@ -720,6 +720,86 @@ describe("storage 角色半径：放置侧与分类侧单一真源", () => {
   });
 });
 
+describe("Link 分配策略 — 守卫否决后迭代下一候选", () => {
+  /** 复刻 W5N8 source#1 嵌死山体形态：source d=1 除唯一口外全墙。 */
+  const mountainWalls = new Set(["9,9", "9,10", "9,11", "10,9", "10,11", "11,9", "11,10"]);
+  const mountainTerrain = {
+    get: (x: number, y: number) => (mountainWalls.has(`${x},${y}`) ? 1 : 0),
+  } as unknown as RoomTerrain;
+
+  function mountainSnapshot(withContainer: boolean): RoomSnapshot {
+    return {
+      ...snapshotAt(7),
+      sources: [
+        { id: "src1", pos: mockPos(10, 10), energy: 3000 } as any,
+        { id: "src2", pos: mockPos(40, 40), energy: 3000 } as any,
+      ],
+      containers: withContainer
+        ? [{ id: "c1", pos: mockPos(11, 11), structureType: "container" } as any]
+        : [],
+    } as RoomSnapshot;
+  }
+
+  it("嵌死山体 source：扫描序首候选不可喂时迭代到 container 邻格", () => {
+    // 嵌死山体形态（W5N8 source#1 实证）：source (10,10) d=1 全墙、唯一口
+    // (11,11) 被 container 占据。d=2 扫描序首候选 (8,8) 有站立格，但其 8 邻
+    // 内无「贴 source ≤1 的可站格」（container 距其 3 格）→ 旧代码一次性
+    // 否决后零产出；修复后应迭代到 container 邻格 (12,12)——其 8 邻含
+    // container（可喂站桩位，harvester 站 container 上可同时灌 link）。
+    const snap = mountainSnapshot(true);
+    const room = roomWith(mountainTerrain);
+    const opts = optionsFor(snap);
+
+    const candidates = createSourceLinkTasks(snap, room, opts, 0, 1);
+
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]!.key).toContain("src1");
+    // 扫描序里 (10,12)（dx=0,dy=+2）先于 (12,12)，两者都是 container (11,11)
+    // 的 8 邻、均可喂——迭代首中者即正确落点。
+    expect(candidates[0]!.pos.x).toBe(10);
+    expect(candidates[0]!.pos.y).toBe(12);
+  });
+
+  it("container 邻格被周界墙占用时迭代到下一个可喂邻格（walls 计入占位）", () => {
+    // W5N8 (13,23) 实证：扫描序首个可喂候选被 min-cut 周界墙占据——旧代码
+    // walls 不进 occupiedSet → 选位层不知墙占位 → site INVALID_TARGET ×3 →
+    // 黑名单死循环。修复后 (10,12) 被墙占时迭代到 (12,12)（同为 container 邻格）。
+    const snap = {
+      ...mountainSnapshot(true),
+      walls: [{ id: "w1", pos: mockPos(10, 12), structureType: "constructedWall" } as any],
+    } as RoomSnapshot;
+    const room = roomWith(mountainTerrain);
+    const opts = optionsFor(snap);
+
+    const candidates = createSourceLinkTasks(snap, room, opts, 0, 1);
+
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]!.key).toContain("src1");
+    // (11,12) 是 container (11,11) 的 8 邻且未占用 —— 扫描序中 (10,12) 之后
+    // 下一个可喂候选（dx=0 先于 dx=+1 的 (12,12)）。
+    expect(candidates[0]!.pos.x).toBe(11);
+    expect(candidates[0]!.pos.y).toBe(12);
+  });
+
+  it("完全嵌死（d=1 八格全墙）时该 source 零产出，几何可行的其他 source 不受影响", () => {
+    // source1 d=1 八格全墙（含唯一口）：任何 d≤2 候选的 8 邻内都无贴 source
+    // 站位 → 该 source 零产出（守卫语义不放宽）；无墙区的 source2 照常产出。
+    const snap = mountainSnapshot(false);
+    mountainWalls.add("11,11");
+    try {
+      const room = roomWith(mountainTerrain);
+      const opts = optionsFor(snap);
+
+      const candidates = createSourceLinkTasks(snap, room, opts, 0, 1);
+
+      expect(candidates).toHaveLength(1);
+      expect(candidates[0]!.key).toContain("src2");
+    } finally {
+      mountainWalls.delete("11,11");
+    }
+  });
+});
+
 describe("Link 分配策略 — controller link 同距平局贴近供能点", () => {
   it("preferNear(controller container) 生效：平局候选选贴近供能点者，不再西北偏置", () => {
     const snap = snapshotAt(5);

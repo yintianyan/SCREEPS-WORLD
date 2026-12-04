@@ -406,6 +406,9 @@ export function createSourceLinkTasks(
     if (adjacentLinkFeedable) continue;
     // 角色感知选位：只接受运行时分类为 source 的邻格 — source 邻近 storage/controller
     // 时部分邻格会被判为 storage/controller → harvester 拒灌 → 死 link。
+    // 密封守卫与可喂性守卫以 accept 回调内联进候选迭代：守卫失败继续试下一个
+    // 有站立格的候选（链式几何 source→container→harvester→link 的落点 —— 能过
+    // 可喂性守卫的格 = container 的 8 邻，扫描序靠后但守卫通过）。
     const adjacentPos = findAdjacentBuildable(
       source.pos,
       room,
@@ -413,31 +416,22 @@ export function createSourceLinkTasks(
       options,
       linkRolePredicate(snapshot, "source", ranges),
       ranges.source,
+      undefined,
+      c => {
+        if (options.obstacleSet && wouldSeal(c.x, c.y, room.getTerrain(), options.obstacleSet)) {
+          return false;
+        }
+        return hasSourceLinkFeedStand(
+          c.x,
+          c.y,
+          source.pos.x,
+          source.pos.y,
+          terrain,
+          occupiedSet,
+          containerTiles,
+        );
+      },
     );
-    // 密封守卫：link 是障碍结构，出生即密封或封死邻居的位置不放。
-    if (
-      adjacentPos &&
-      options.obstacleSet &&
-      wouldSeal(adjacentPos.x, adjacentPos.y, room.getTerrain(), options.obstacleSet)
-    ) {
-      continue;
-    }
-    // 可喂性守卫：必须存在可走、未占用的双贴站桩格（W7N3 source-2 实证
-    // 双贴格全墙 → link 建成即死），放置前过滤。
-    if (
-      adjacentPos &&
-      !hasSourceLinkFeedStand(
-        adjacentPos.x,
-        adjacentPos.y,
-        source.pos.x,
-        source.pos.y,
-        terrain,
-        occupiedSet,
-        containerTiles,
-      )
-    ) {
-      continue;
-    }
     if (adjacentPos) {
       candidates.push({
         key: `logistics.link.source.${source.id}`,
@@ -751,6 +745,12 @@ function hasAdjacentStructure(
  * searchRange（可选，默认 1）：搜索半径（Chebyshev）。container 保持 1
  * （站桩 withdraw 需紧贴）；link 传 2（与 anchorRange 一致 — controller/storage
  * 旁 range=1 全被墙/占用占满时，range=2 可找到分类一致的可放置格）。
+ * accept（可选，默认恒真）：候选级守卫回调，内联进站立格迭代 — 守卫失败继续试
+ * 下一个有站立格的候选，而不是对单一返回值做一次性否决。此前 wouldSeal/可喂性
+ * 守卫外置于调用侧，否决后无候选迭代（嵌死山体的 source：扫描序首候选永远
+ * 贴不上 container 站位 → 每周期同一格被否决 → source link 永久零产出，W5N8
+ * source#1 实证）。链式几何（source→container→harvester→link）由此涌现：
+ * 唯一能过可喂性守卫的格恰好是 container 的 8 邻。
  */
 function findAdjacentBuildable(
   center: RoomPosition,
@@ -760,6 +760,7 @@ function findAdjacentBuildable(
   predicate: (c: { x: number; y: number }) => boolean = () => true,
   searchRange = 1,
   preferNear?: { x: number; y: number },
+  accept?: (c: { x: number; y: number }) => boolean,
 ): { x: number; y: number; roomName: string } | undefined {
   const terrain = room.getTerrain();
   const occupiedSet = options.occupiedSet ?? buildOccupiedSet(snapshot, options.minerals);
@@ -795,14 +796,16 @@ function findAdjacentBuildable(
     if (chebToPrefer) return chebToPrefer(a) - chebToPrefer(b);
     return 0;
   });
+  const isAccepted: (c: { x: number; y: number }) => boolean = accept ?? (() => true);
   for (const c of candidates) {
-    if (hasStandingTile(c.x, c.y, center.x, center.y, terrain)) {
+    if (hasStandingTile(c.x, c.y, center.x, center.y, terrain) && isAccepted(c)) {
       return { ...c, roomName: center.roomName };
     }
   }
 
-  // 回退：任意可建造格（极端地形下保证 container 仍能放下）。
-  const fallback = candidates[0]!;
+  // 回退：任意可建造格（极端地形下保证 container 仍能放下）；守卫回调同步生效。
+  const fallback = candidates.find(isAccepted);
+  if (!fallback) return undefined;
   return { ...fallback, roomName: center.roomName };
 }
 
@@ -840,6 +843,12 @@ function buildOccupiedSet(
     ...snapshot.containers,
     ...snapshot.towers,
     ...snapshot.links,
+    // 已建 wall/rampart 占格不可在其上新建（与 buildOccupiedPositionSet 同口径，
+    // W5N8 source#1 (13,23) 周界墙实证）；road 亦然。
+    ...snapshot.walls,
+    ...snapshot.ramparts,
+    ...snapshot.roads,
+    ...snapshot.labs,
     ...snapshot.constructionSites,
   ]) {
     set.add(packPos(s.pos.x, s.pos.y));

@@ -260,6 +260,12 @@ export function buildOccupiedPositionSet(
     ...snapshot.labs,
     // 道路可通行但不可在其上新建 — 漏掉会让放置器选在既有道路格上 → site 创建失败。
     ...snapshot.roads,
+    // 已建 wall/rampart 占格，不可在其上新建 — 与周界放置器争夺通道口格时：
+    // 选位层不知 wall 占位 → site INVALID_TARGET ×3 → 黑名单 → 死循环
+    // （W5N8 source#1 (13,23) 实证：嵌山 source 唯一可喂格被 min-cut 周界墙占据）。
+    // rampart 友方可通行，但同样占建造位。
+    ...snapshot.walls,
+    ...snapshot.ramparts,
     ...snapshot.constructionSites,
   ];
   for (const s of structures) {

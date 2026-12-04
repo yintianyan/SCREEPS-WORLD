@@ -101,7 +101,9 @@ function setMinCutCache(roomName: string, cache: MinCutCache): void {
 
 /**
  * 计算核心结构的签名 — 用于检测是否需要重算 min-cut。
- * 签名包含 spawns、extensions、storage、towers 的位置，只有核心结构变化才重算。
+ * 签名包含 spawns、extensions、storage、towers、links 的位置，只有这些结构变化才重算。
+ * links 必须入签名：它们同时是 sink 集合的成员，新增一只 link 就该让周界重画，
+ * 否则旧签名命中缓存，新 link 永远留在墙外。
  */
 function computeCoreSignature(snapshot: import("../../kernel/contracts").RoomSnapshot): string {
   const parts: string[] = [];
@@ -109,6 +111,7 @@ function computeCoreSignature(snapshot: import("../../kernel/contracts").RoomSna
   for (const s of snapshot.extensions) parts.push(`e${s.pos.x},${s.pos.y}`);
   if (snapshot.storage) parts.push(`st${snapshot.storage.pos.x},${snapshot.storage.pos.y}`);
   for (const s of snapshot.towers) parts.push(`t${s.pos.x},${s.pos.y}`);
+  for (const l of snapshot.links) parts.push(`l${l.pos.x},${l.pos.y}`);
   return parts.sort().join("|");
 }
 
