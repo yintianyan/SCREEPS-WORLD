@@ -19,6 +19,12 @@ import {
   isWallBudgetTracked,
   spendWallBudget,
 } from "../../domain/economy/wall-budget";
+import {
+  safeModeUrgency,
+  selectSafeModeWinner,
+  type SafeModeCandidate,
+  type SafeModeTriggerReason,
+} from "../../domain/defense/safe-mode-arbiter";
 import { globalCache, bumpEnergyCounter, safeModeCounters } from "../../kernel/global-cache";
 
 /** P3 L1 核算：塔动作耗能按 intent 计（attack/heal/repair 每次 TOWER_ENERGY_COST）。
@@ -70,17 +76,33 @@ export const towerDefenseSystem: System = {
   name: "tower-defense",
   priority: 0 as Priority,
   run(ctx: TickContext): void {
+    // Safe Mode 全局仲裁的候选收集：官方规则每 shard 同 tick 只能有一个 active
+    // Safe Mode，且引擎会移除同 tick 更早 controller 的待处理 intent —— 若各房
+    // 触发时直接调用 API，snapshot 遍历顺序就暗中决定保护谁。因此本 tick 先全量
+    // 收集候选（guard 记账口径不变），循环结束后统一排序、单次调用。
+    const safeModeCandidates: SafeModeCandidate[] = [];
+    const candidateSnapshots = new Map<string, RoomSnapshot>();
     for (const snapshot of ctx.snapshots()) {
       if (snapshot.towers.length === 0) {
         // 无 Tower — 收紧 safe mode：仅当威胁 creep 靠近核心区（spawn，无 spawn 退到
         // controller）至 safeModeTriggerRange 内才激活，避免无害过境 scout 误烧 safe mode。
         if (snapshot.threatCreeps.length > 0 && isCoreBreached(snapshot)) {
-          tryActivateSafeMode(snapshot);
+          collectSafeModeCandidate(
+            safeModeCandidates,
+            candidateSnapshots,
+            snapshot,
+            "coreBreached",
+          );
         }
         // M11 舰队伤亡熔断（无塔房是重灾区：拓荒房/塔未建成期无火力反制，
         // 收割型小队可以零风险屠戮编队）— 判据与有塔分支同口径。
         if (snapshot.threatCreeps.length > 0 && fleetLossFuseTripped(snapshot.roomName)) {
-          tryActivateSafeMode(snapshot);
+          collectSafeModeCandidate(
+            safeModeCandidates,
+            candidateSnapshots,
+            snapshot,
+            "fleetLossFuse",
+          );
         }
         continue;
       }
@@ -189,7 +211,12 @@ export const towerDefenseSystem: System = {
         // 仅当出现不可逆损失证据才动用（isCoreBeingDestroyed）；纯消耗战转事件上报。
         if (!fired && breachingCore) {
           if (isCoreBeingDestroyed(snapshot)) {
-            tryActivateSafeMode(snapshot);
+            collectSafeModeCandidate(
+              safeModeCandidates,
+              candidateSnapshots,
+              snapshot,
+              "coreBeingDestroyed",
+            );
           } else {
             reportThreatUnhandled(snapshot);
           }
@@ -201,7 +228,12 @@ export const towerDefenseSystem: System = {
         // safe mode 使敌方攻击全部无效化，是止住团灭的最后手段。
         // 阈值保守（3 只 ≈ 舰队四分之一）— safe mode 是消耗品。
         if (fleetLossFuseTripped(snapshot.roomName)) {
-          tryActivateSafeMode(snapshot);
+          collectSafeModeCandidate(
+            safeModeCandidates,
+            candidateSnapshots,
+            snapshot,
+            "fleetLossFuse",
+          );
         }
         continue;
       }
@@ -322,8 +354,82 @@ export const towerDefenseSystem: System = {
         }
       }
     }
+    arbitrateSafeModeCandidates(safeModeCandidates, candidateSnapshots);
   },
 };
+
+/**
+ * 收集一房的 Safe Mode 仲裁候选（不调用 API）。
+ * controller 前置不齐时按执行路径同一口径记 guardMiss —— 触发判据命中的房间
+ * 无论最终是否执行，都必须在账本上留下痕迹；guardMiss>0 而 tried=0 才是"该响没响"。
+ * 同房多判据命中时合并 reasons 并重算紧迫级，不产生重复候选。
+ */
+function collectSafeModeCandidate(
+  candidates: SafeModeCandidate[],
+  snapshots: Map<string, RoomSnapshot>,
+  snapshot: RoomSnapshot,
+  reason: SafeModeTriggerReason,
+): void {
+  const controller = snapshot.controller;
+  if (!(
+    controller?.my &&
+    !controller.safeMode &&
+    !controller.safeModeCooldown &&
+    controller.safeModeAvailable > 0
+  )) {
+    safeModeCounters(snapshot.roomName).guardMiss++;
+    return;
+  }
+  const existing = candidates.find(c => c.roomName === snapshot.roomName);
+  if (existing) {
+    if (!existing.reasons.includes(reason)) existing.reasons.push(reason);
+    existing.urgency = safeModeUrgency(existing.reasons);
+    return;
+  }
+  candidates.push({
+    roomName: snapshot.roomName,
+    reasons: [reason],
+    urgency: safeModeUrgency([reason]),
+    minThreatRangeToCore: minThreatRangeToCore(snapshot),
+  });
+  snapshots.set(snapshot.roomName, snapshot);
+}
+
+/**
+ * 威胁距核心锚点（spawn，缺则 controller）的最小格数 — 仲裁次级排序证据。
+ * 无锚点或无威胁时返回 MAX_SAFE_INTEGER（排序中排最后）。
+ */
+function minThreatRangeToCore(snapshot: RoomSnapshot): number {
+  const anchor = snapshot.spawns[0] ?? snapshot.controller;
+  if (!anchor || snapshot.threatCreeps.length === 0) return Number.MAX_SAFE_INTEGER;
+  let min = Number.MAX_SAFE_INTEGER;
+  for (const threat of snapshot.threatCreeps) {
+    const range = anchor.pos.getRangeTo(threat.pos);
+    if (range < min) min = range;
+  }
+  return min;
+}
+
+/**
+ * 每 shard 全局仲裁出口：纯函数排序选唯一 winner，仅对 winner 调一次 API；
+ * 落选房记 suppressed + winner 归因。API 返回码记账在 tryActivateSafeMode 内完成，
+ * 非 OK 时下一 tick 依据最新状态重新评估（本 tick 不重试）。
+ */
+function arbitrateSafeModeCandidates(
+  candidates: SafeModeCandidate[],
+  snapshots: Map<string, RoomSnapshot>,
+): void {
+  if (candidates.length === 0) return;
+  const winner = selectSafeModeWinner(candidates);
+  for (const c of candidates) {
+    if (winner && c.roomName === winner.roomName) continue;
+    const counters = safeModeCounters(c.roomName);
+    counters.suppressed++;
+    counters.lastWinner = winner?.roomName;
+  }
+  const winSnapshot = winner ? snapshots.get(winner.roomName) : undefined;
+  if (winSnapshot) tryActivateSafeMode(winSnapshot);
+}
 
 /**
  * 本房是否存在可承担维修的 creep（builder 或 worker）。
@@ -423,9 +529,10 @@ function reportThreatUnhandled(snapshot: RoomSnapshot): void {
 }
 
 /**
- * 激活 safe mode（带完整前置校验）。
- * 触发场景：① 无塔且核心被突破；② 有塔且核心结构正被拆毁 / 塔全空被突入；
- * ③ 舰队伤亡熔断。safe mode 是最后防线 — 校验 controller 归属 / 未激活 /
+ * 对单一房间执行 safe mode 激活（带完整前置校验）—— 仅由全局仲裁对 winner 调用，
+ * 各触发分支不得直接调用（多房同 tick 各自调用会让引擎移除先前 intent，调用顺序
+ * 决定保护谁）。触发场景：① 无塔且核心被突破；② 有塔且核心结构正被拆毁 / 塔全空
+ * 被突入；③ 舰队伤亡熔断。safe mode 是最后防线 — 校验 controller 归属 / 未激活 /
  * 无冷却 / 有可用次数。
  *
  * ⚠️ 这道判据原先**丢弃返回码、且前置不齐时静默跳过**，于是"核心被拆而什么都没发生"
@@ -434,7 +541,7 @@ function reportThreatUnhandled(snapshot: RoomSnapshot): void {
  * 才叫"该响没响"** —— 和平期三列都该是初始值，那不是仪器坏了。
  * 记数不改动作：这里既没加也没减任何触发条件。
  *
- * @internal 导出仅供单元测试 —— 业务入口是防御循环里的那一处调用。
+ * @internal 导出仅供单元测试 —— 业务入口是防御循环里的候选收集 + 仲裁出口。
  */
 export function tryActivateSafeMode(snapshot: RoomSnapshot): void {
   const counters = safeModeCounters(snapshot.roomName);

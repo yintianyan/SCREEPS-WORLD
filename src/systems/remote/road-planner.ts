@@ -1,6 +1,7 @@
 /** 远矿道路与工地 — container site 收编、路径修路规划、阻断墙检测、道路覆盖率。 */
 import { CONFIG } from "../../config";
 import type { TickContext } from "../../kernel/contracts";
+import { budgetedPathSearch } from "../../kernel/path-budget";
 import {
   querySquad,
   bumpRemoteOpLedger,
@@ -552,11 +553,15 @@ function searchRemotePathCached(
   const key = `${anchorPos.roomName}:${anchorPos.x},${anchorPos.y}|${goalPos.roomName}:${goalPos.x},${goalPos.y}`;
   let path = remotePathCache.get(key);
   if (!path) {
-    path = PathFinder.search(
-      anchorPos,
-      { pos: goalPos, range: 1 },
-      { maxRooms: 2, plainCost: 2, swampCost: 10 },
-    ).path.map(p => ({ x: p.x, y: p.y, roomName: p.roomName }));
+    const result = budgetedPathSearch(anchorPos, { pos: goalPos, range: 1 }, "optional", {
+      maxRooms: 2,
+      plainCost: 2,
+      swampCost: 10,
+    });
+    // 帝国预算拒签 → 空路径且不写缓存：墙检测维持上一判定、覆盖率按 0 计
+    // （与失明房同口径的保守降级），下 tick 预算恢复后重算。
+    if (!result || result.path.length === 0) return [];
+    path = result.path.map(p => ({ x: p.x, y: p.y, roomName: p.roomName }));
     remotePathCache.set(key, path);
   }
   return path;
