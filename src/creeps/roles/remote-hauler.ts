@@ -1,7 +1,8 @@
 /** RemoteHauler */
 import type { Priority } from "../../kernel/contracts";
 import { CONFIG } from "../../config";
-import { roadBuildCounters } from "../../kernel/global-cache";
+import { haulTripCounters, roadBuildCounters } from "../../kernel/global-cache";
+import { bumpHaulTrip, observeHaulTrip } from "../../domain/remote/haul-trip";
 import { recordRoadBuildObservation, type RoadBuildLeg } from "../../kernel/observability";
 import { classifyRoadBuildAttempt, roadBuildRangeBucket } from "../../domain/logistics/road-build";
 import type { ActionCandidate, RolePolicy } from "../engine/action-types";
@@ -311,8 +312,56 @@ function findDroppedEnergy(creep: Creep, minAmount = 0): Resource | undefined {
   return creep.pos.findClosestByRange(resources) ?? resources[0];
 }
 
+/**
+ * 逐趟实测（纯观测，不改任何行为）：每拍推进搬运趟状态机，趟完成记进目标房账本。
+ *
+ * 为什么需要：编制模型（domain/remote/staffing）按「理想往返 × 每次满载」算搬运工数量，
+ * 而线上远矿账本只给整条线的到货与补员成本 —— 到货只有模型一半时，分不清是
+ * 装载率低（取了零头就走）、等货久（容器被抽空、采集接不上）还是单纯路远。
+ * 这份账本把一趟拆成耗时/等货/载量/容量四个数，成因从此可判。
+ *
+ * 等货判据取 container 与掉落堆（都走按房按拍共享缓存）；坟墓/废墟不计 —— 它们出现的拍
+ * 本就有候选可执行，不影响「无货可取」的语义。死在途中的趟不经过完成分支，账本只计
+ * 完成的趟（幸存者口径：真实每只吞吐 ≤ 这里的读数）。
+ *
+ * @internal 导出仅供单元测试 — 业务入口是 policy.gate。
+ */
+export function observeRemoteHaulTrip(creep: Creep): void {
+  const remoteTarget = creep.memory.remoteTarget;
+  const home = creep.memory.home;
+  if (!remoteTarget || !home) return;
+  const inRemote = creep.room.name === remoteTarget;
+  const inHome = creep.room.name === home;
+  if (!inRemote && !inHome) return;
+
+  // 只在「可能记等货」的态下才扫货源，其余态不付这次遍历。
+  let sourceAvailable = true;
+  if (inRemote && creep.memory.mode === "acquire") {
+    sourceAvailable =
+      findContainersCached(creep.room).some(c => c.store.getUsedCapacity(RESOURCE_ENERGY) > 0) ||
+      findDroppedEnergyCached(creep.room).length > 0;
+  }
+  const outcome = observeHaulTrip(creep.memory.haulTrip, {
+    tick: Game.time,
+    inRemote,
+    inHome,
+    mode: creep.memory.mode,
+    carried: creep.store.getUsedCapacity(RESOURCE_ENERGY),
+    capacity: creep.store.getCapacity(RESOURCE_ENERGY),
+    sourceAvailable,
+  });
+  if (outcome.completed) bumpHaulTrip(haulTripCounters(remoteTarget), outcome.completed);
+  if (outcome.state) creep.memory.haulTrip = outcome.state;
+  else if (creep.memory.haulTrip) delete creep.memory.haulTrip;
+}
+
 const policy: RolePolicy = {
   park: true,
+  // 恒返回 true：只是借 gate 的「每拍、候选链之前必跑」时序挂观测。
+  gate: ac => {
+    observeRemoteHaulTrip(ac.creep);
+    return true;
+  },
   onCommute: creep => {
     if (creep.memory.mode !== "work" || creep.room.name !== creep.memory.remoteTarget) return;
     buildRoadSiteUnderfoot(creep, "commute");

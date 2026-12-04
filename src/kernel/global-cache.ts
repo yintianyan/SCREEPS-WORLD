@@ -205,6 +205,8 @@ export interface GlobalCache {
    * **施工成没成**（build() 的返回值与投进去的能量）。不参与任何决策，只留证据。
    */
   roadBuildLedger?: Record<string, import("../domain/logistics/road-build").RoadBuildCounters>;
+  /** 远矿搬运逐趟实测账本（写者 creeps/roles/remote-hauler 的 gate，读者 telemetry-collector 的 flush）。 */
+  haulTripLedger?: Record<string, import("../domain/remote/haul-trip").HaulTripCounters>;
   /** Observer 请求账本（写者 systems/room-observer.ts，读者 telemetry-collector 的 flush）。 */
   observeLedger?: Record<string, import("../domain/intel").ObserveCounters>;
   /**
@@ -1172,6 +1174,23 @@ export function roadBuildCounters(room: string): RoadBuildCounters {
     roadProgressSum: 0,
     roadSitesPending: 0,
     roadsBuilt: 0,
+  });
+}
+
+/** 取（或建行）某远矿目标房的搬运逐趟账本。零值字面量是全仓唯一建行处（同 roadBuildCounters）。 */
+export function haulTripCounters(
+  room: string,
+): import("../domain/remote/haul-trip").HaulTripCounters {
+  const g = globalCache();
+  const ledger = (g.haulTripLedger ??= {});
+  return (ledger[room] ??= {
+    trips: 0,
+    fullTrips: 0,
+    partialTrips: 0,
+    ticks: 0,
+    wait: 0,
+    load: 0,
+    cap: 0,
   });
 }
 

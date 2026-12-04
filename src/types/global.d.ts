@@ -117,6 +117,8 @@ declare global {
     distributorTier?: 0 | 1 | 2 | 3;
     /** terminal→storage 救援已取能，锁定直到存入 storage。 */
     terminalRescue?: boolean;
+    /** 远矿搬运在途趟状态（remoteHauler 专用，趟完成即删；语义见 domain/remote/haul-trip）。 */
+    haulTrip?: import("../domain/remote/haul-trip").HaulTripState;
     /**
      * 效用仲裁状态（仅 arbitration:"utility" 的角色写）：
      * task=当前胜出候选名，since=该任务开始 tick，lastAt=上次完整评分 tick，
@@ -652,6 +654,11 @@ declare global {
        * 存在的理由与字段语义见 domain/logistics/road-build —— 纯观测，无消费者做决策。
        */
       roadBuild?: Record<string, import("../domain/logistics/road-build").RoadBuildCounters>;
+      /**
+       * 远矿搬运逐趟实测账本快照（heap 累计值，telemetry 每轮落一次）：远矿目标房 → 计数。
+       * 字段语义见 domain/remote/haul-trip —— 纯观测，无消费者做决策。
+       */
+      haulTrip?: Record<string, import("../domain/remote/haul-trip").HaulTripCounters>;
       /** 业务动作回执（last-only，纯观测，不参与决策）。 */
       obs?: import("../kernel/observability").BusinessObservations;
       /** 贸易决策实测账本快照（terminal-manager 写 heap，本处落一份供体检读）。 */

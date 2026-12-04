@@ -688,6 +688,11 @@ function sampleMemorySize(_tick: number): void {
     const plainMirrors: readonly { heap: string; memory: string; why: string }[] = [
       { heap: "roadBuildLedger", memory: "roadBuild", why: "通勤建路账本快照，供体检脚本做差" },
       {
+        heap: "haulTripLedger",
+        memory: "haulTrip",
+        why: "远矿搬运逐趟账本：装载率与等货占比判搬运吞吐折半的成因",
+      },
+      {
         heap: "observeLedger",
         memory: "observe",
         why: "Observer 请求账本：判楼不存在/选不出目标/报错/视野没落",
