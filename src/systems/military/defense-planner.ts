@@ -10,9 +10,11 @@ import {
 } from "../../domain/layout/validation";
 import { computeMinCutDefense, MINCUT_ALGO_VERSION } from "../../domain/layout/min-cut-defense";
 import { isTowerCovered, towerCoverageRatio } from "../../domain/defense/fortification";
-import { planPerimeter } from "../../domain/defense/perimeter";
+import { planPerimeter, type PerimeterPos } from "../../domain/defense/perimeter";
 import { globalCache, type MinCutCache, type ExitCache } from "../../kernel/global-cache";
 import { COMPACT_CORE_V2 } from "../../domain/layout/templates/compact-core-v2";
+import { isRoomInDefense } from "../../domain/layout/dismantle";
+import { log } from "../../kernel/log";
 
 /**
  * 防御规划器 — P3 独立系统，负责生成 rampart 建造任务（interval 10）。
@@ -196,6 +198,167 @@ export function shouldPlanMinCut(rcl: number): boolean {
   return rcl >= 5;
 }
 
+/** 已建屏障格（packed）：自有 wall 与 rampart。两者对敌人等价 —— 都是割集顶点。 */
+function builtBarrierSet(snapshot: import("../../kernel/contracts").RoomSnapshot): {
+  walls: Set<number>;
+  ramparts: Set<number>;
+  all: Set<number>;
+} {
+  const walls = new Set<number>();
+  for (const w of snapshot.walls) walls.add(w.pos.x * 50 + w.pos.y);
+  const ramparts = new Set<number>();
+  for (const r of snapshot.ramparts) ramparts.add(r.pos.x * 50 + r.pos.y);
+  return { walls, ramparts, all: new Set([...walls, ...ramparts]) };
+}
+
+/** 房间名的坐标方向：目标房相对本房的 (dx, dy)，符号即东西/南北（纯函数，便于单测）。 */
+export function roomDirection(from: string, to: string): { dx: number; dy: number } {
+  // W 数往西递增、E 数往东递增，两条经线在 W0|E0 之间相接：E 取 n+1、W 取 −n 才单调。
+  const coord = (name: string): { x: number; y: number } => {
+    const m = /^([WE])(\d+)([NS])(\d+)$/.exec(name);
+    if (!m) return { x: 0, y: 0 };
+    return {
+      x: m[1] === "E" ? Number(m[2]) + 1 : -Number(m[2]),
+      y: m[3] === "S" ? Number(m[4]) + 1 : -Number(m[4]),
+    };
+  };
+  const a = coord(from);
+  const b = coord(to);
+  return { dx: Math.sign(b.x - a.x), dy: Math.sign(b.y - a.y) };
+}
+
+/** 从 seeds 出发、只把自然墙当障碍的步数表（-1 = 不可达）。给周界通行口选位用。 */
+function terrainDistance(
+  seeds: readonly PerimeterPos[],
+  isWallTerrain: (x: number, y: number) => boolean,
+): Int32Array {
+  const dist = new Int32Array(2500).fill(-1);
+  const queue: number[] = [];
+  for (const s of seeds) {
+    const p = s.x * 50 + s.y;
+    if (isWallTerrain(s.x, s.y) || dist[p]! >= 0) continue;
+    dist[p] = 0;
+    queue.push(p);
+  }
+  let head = 0;
+  while (head < queue.length) {
+    const p = queue[head++]!;
+    const x = Math.floor(p / 50);
+    const y = p % 50;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+        const np = nx * 50 + ny;
+        if (dist[np]! >= 0 || isWallTerrain(nx, ny)) continue;
+        dist[np] = dist[p]! + 1;
+        queue.push(np);
+      }
+    }
+  }
+  return dist;
+}
+
+/**
+ * 远矿方向的周界锚点 —— 每个在采远矿在「朝向它的那一边」给一个出境格，让通行口开在
+ * 搬运工实际出境的方向上。
+ *
+ * 为什么需要：周界只给「被关在圈外的 container」开口。远矿房没有 container 锚点，
+ * 通行口落在哪里全看割集排序 —— 只开出一个离主房storage 很远的口时，去另一边远矿的
+ * 搬运工每趟都要先绕到那个口、再沿圈外绕回去。
+ *
+ * 锚点为什么取房间边缘的出口格而不是圈内的近处格：周界会把核心与一部分贴边的开阔地
+ * 一起围进去，「朝向那一边离 storage 最近的格」完全可能落在圈内 —— 圈内锚点不缺通行口，
+ * 开口逻辑对它无事可做。搬运工真正要去的是边缘出口，锚点放那里才对得上。
+ * 取朝向那一边、只走自然地形离 storage 步数最近的非墙出口格；对角远矿取对应角。
+ * 真正开在哪一格由 planPerimeter 按绕路最短挑。
+ */
+export function remoteGateAnchors(
+  homeRoom: string,
+  remoteRooms: readonly string[],
+  getTerrain: (x: number, y: number) => boolean,
+  hub: PerimeterPos | undefined,
+): PerimeterPos[] {
+  if (!hub || remoteRooms.length === 0) return [];
+  const hubDist = terrainDistance([hub], getTerrain);
+  const anchors: PerimeterPos[] = [];
+  const seen = new Set<number>();
+  for (const remote of remoteRooms) {
+    const { dx, dy } = roomDirection(homeRoom, remote);
+    if (dx === 0 && dy === 0) continue;
+    const xEdge = dx < 0 ? 0 : dx > 0 ? 49 : -1;
+    const yEdge = dy < 0 ? 0 : dy > 0 ? 49 : -1;
+    // 直线相邻：只看朝向那一边的整条边（不含两端角）。对角相邻：只看对应角的 6×6 角块，
+    // 外加离角点的距离，免得锚点滑到相邻的边上去。
+    const corner = dx !== 0 && dy !== 0;
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (let v = 0; v <= 49; v++) {
+      const nearX = Math.abs(v - xEdge) <= 5;
+      const nearY = Math.abs(v - yEdge) <= 5;
+      if (xEdge === v || (corner && nearX)) xs.push(v);
+      if (yEdge === v || (corner && nearY)) ys.push(v);
+      // 该轴没有朝向约束（直线相邻的另一轴）时整轴都看，但避开两个角。
+      if (xEdge < 0 && v >= 6 && v <= 43) xs.push(v);
+      if (yEdge < 0 && v >= 6 && v <= 43) ys.push(v);
+    }
+    let best: PerimeterPos | undefined;
+    let bestCost = Infinity;
+    for (const x of xs) {
+      for (const y of ys) {
+        if (getTerrain(x, y)) continue;
+        const d = hubDist[x * 50 + y]!;
+        if (d < 0) continue;
+        // 8 邻接下同一条边上大量格步数相同（Chebyshev 平台），用曼哈顿距离做次序，
+        // 把锚点拉到正对 hub 的那一格，而不是扫描到的第一格。
+        const cost =
+          (d + (corner ? 3 * Math.max(Math.abs(x - xEdge), Math.abs(y - yEdge)) : 0)) * 1000 +
+          Math.abs(x - hub.x) +
+          Math.abs(y - hub.y);
+        if (cost < bestCost) {
+          bestCost = cost;
+          best = { x, y };
+        }
+      }
+    }
+    if (best) {
+      const packed = best.x * 50 + best.y;
+      if (!seen.has(packed)) {
+        seen.add(packed);
+        anchors.push(best);
+      }
+    }
+  }
+  return anchors;
+}
+
+/**
+ * 不在当前割集上的已建 wall / 独立 rampart（packed）—— 旧割集的遗墙。
+ * 只收「空地上的」屏障：叠在结构上的 rampart 是核心纵深，不在清理之列；
+ * 蓝图 footprint 上的格也不动（将来要放建筑，清了又建是无谓 churn）。
+ */
+export function staleBarrierPositions(
+  cut: readonly PerimeterPos[],
+  walls: ReadonlySet<number>,
+  ramparts: ReadonlySet<number>,
+  structurePositions: ReadonlySet<number>,
+): number[] {
+  const inCut = new Set(cut.map(p => p.x * 50 + p.y));
+  const out: number[] = [];
+  for (const packed of walls) {
+    if (!inCut.has(packed) && !structurePositions.has(packed)) out.push(packed);
+  }
+  for (const packed of ramparts) {
+    if (!inCut.has(packed) && !structurePositions.has(packed)) out.push(packed);
+  }
+  return out.sort((a, b) => a - b);
+}
+
+/** 每次规划最多拆几格遗墙 —— destroy 是同步操作，摊开到多个周期做。 */
+const MAX_STALE_BARRIER_REMOVALS_PER_RUN = 2;
+
 function planDefense(
   snapshot: import("../../kernel/contracts").RoomSnapshot,
   globalSiteCount: number,
@@ -258,7 +421,11 @@ function planDefense(
 
   // mincutKeyCount == 0：所有 rampart 已建成或从未创建 — 检查缓存决定是否重算。
   const cached = getMinCutCache(snapshot.roomName);
-  const coreSig = `${computeCoreSignature(snapshot)}|layout:${[...protectedLayoutPositions].sort((a, b) => a - b).join(",")}`;
+  // 已建屏障进签名：墙每多建/少建一格，割集的「新建代价」就变，必须重画。
+  // 收敛性：建墙只会让割集上的格更便宜，建完再算仍是同一条线（代价只降不升，
+  // 同代价的备选线只会在更短的时候被换，换了也不会再换回来）。
+  const built = builtBarrierSet(snapshot);
+  const coreSig = `${computeCoreSignature(snapshot)}|layout:${[...protectedLayoutPositions].sort((a, b) => a - b).join(",")}|built:${[...built.all].sort((a, b) => a - b).join(",")}`;
 
   // 使用缓存的出口位置。
   const exitPositions = getCachedExits(room, snapshot.roomName);
@@ -298,6 +465,7 @@ function planDefense(
         exitPositions,
         CONFIG.defense.maxCutTiles,
         blockedPositions,
+        built.all,
       );
       cutResult = {
         rampartPositions: computed.rampartPositions,
@@ -335,14 +503,11 @@ function planDefense(
       // 已建 rampart/wall 位置跳过 — 缓存命中的再生成路径若不对照实建结构去重，
       // 会为已建成的割集位置重复入队（建 site 必失败 → blocked → purge →
       // 下周期再生成，幽灵任务无限 churn；core 覆盖路径同款去重，此处补齐）。
-      const builtRamparts = new Set<number>();
-      for (const r of snapshot.ramparts) {
-        builtRamparts.add(r.pos.x * 50 + r.pos.y);
-      }
-      const builtWalls = new Set<number>();
-      for (const w of snapshot.walls) {
-        builtWalls.add(w.pos.x * 50 + w.pos.y);
-      }
+      const builtRamparts = built.ramparts;
+      const builtWalls = built.walls;
+      const hub: PerimeterPos | undefined = snapshot.storage
+        ? { x: snapshot.storage.pos.x, y: snapshot.storage.pos.y }
+        : undefined;
 
       // wall 不能与结构共存；已建 rampart 的格也保持 rampart（同格二者互斥）。
       const occupied = buildOccupiedPositionSet(
@@ -350,16 +515,27 @@ function planDefense(
         snapshot.minerals as readonly { pos: { x: number; y: number } }[],
       );
       for (const packed of builtRamparts) occupied.add(packed);
+      // 割集上已建的 wall 不按「占用」处理：占用格会被强制当成通行口，可它立着的是墙，
+      // 走不通。把它从占用集里拿掉，让通行口选位把它当普通候选 —— 选中后由下方拆墙补口。
+      for (const packed of builtWalls) occupied.delete(packed);
       const anchors: { x: number; y: number }[] = snapshot.containers.map(c => ({
         x: c.pos.x,
         y: c.pos.y,
       }));
+      // 在采远矿各给一个出境锚点，通行口开在搬运工实际走的那一边、绕路最短的位置。
+      const remoteOps = roomMem.remoteOps;
+      const activeRemotes = remoteOps
+        ? Object.entries(remoteOps)
+            .filter(([, op]) => op.state === "active")
+            .map(([room]) => room)
+        : [];
+      anchors.push(...remoteGateAnchors(snapshot.roomName, activeRemotes, getTerrain, hub));
       const plan = planPerimeter(
         cutResult.rampartPositions,
         getTerrain,
         occupied,
         anchors,
-        snapshot.storage ? { x: snapshot.storage.pos.x, y: snapshot.storage.pos.y } : undefined,
+        hub,
         CONFIG.defense.maxPerimeterGates,
       );
 
@@ -399,6 +575,49 @@ function planDefense(
         });
         existingKeys.add(key);
         added = true;
+      }
+      // 当前割集已全部落地 ⇒ 可以动已建屏障了（没建完就拆会开天窗）。战时不拆（留作纵深）。
+      // 两类要拆：① 通行口位置上立着 wall —— 通行口必须是 rampart，墙不拆掉口开不了；
+      // ② 不在割集上的旧墙/独立 rampart —— 历次重画的遗墙，第一层已封闭，它们只是白占通行。
+      if (
+        cutResult.rampartPositions.every(p => built.all.has(p.x * 50 + p.y)) &&
+        !isRoomInDefense(roomMem.colonyState)
+      ) {
+        const gateWalls = plan.ramparts
+          .filter(p => builtWalls.has(p.x * 50 + p.y))
+          .map(p => p.x * 50 + p.y);
+        const structurePositions = new Set<number>();
+        for (const p of protectedLayoutPositions) structurePositions.add(p);
+        const removals = [
+          ...gateWalls,
+          ...staleBarrierPositions(
+            cutResult.rampartPositions,
+            builtWalls,
+            builtRamparts,
+            structurePositions,
+          ),
+        ].slice(0, MAX_STALE_BARRIER_REMOVALS_PER_RUN);
+        for (const packed of removals) {
+          const x = Math.floor(packed / 50);
+          const y = packed % 50;
+          const structures = room.lookForAt(LOOK_STRUCTURES, x, y);
+          // 格上还有别的结构（container/road/link…）说明这不是空地遗墙，保留下个周期再看。
+          if (structures.length !== 1) continue;
+          const only = structures[0]!;
+          if (only.structureType !== STRUCTURE_WALL && only.structureType !== STRUCTURE_RAMPART)
+            continue;
+          const found = only as StructureWall | StructureRampart;
+          if (found.structureType === STRUCTURE_RAMPART && !(found as StructureRampart).my)
+            continue;
+          const result = found.destroy();
+          if (result === OK) {
+            log.info(
+              "defense-planner",
+              `[mincut] removed ${gateWalls.includes(packed) ? "wall on gate" : "stale barrier"} ` +
+                `at ${snapshot.roomName} (${x},${y})`,
+            );
+          }
+        }
       }
       if (added) {
         roomMem.buildQueue = queue;

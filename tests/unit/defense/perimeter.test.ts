@@ -183,3 +183,45 @@ describe("planPerimeter — 锚点落在割集上", () => {
     }
   });
 });
+
+describe("planPerimeter — 通行口按绕路最短选位", () => {
+  it("圈外锚点：开的口是锚点到 hub 步数和最小的一格，而不是排序第一格", () => {
+    // 割集 = (25,25) 外 Chebyshev 6 的方环；外面再套一圈 Chebyshev 9 的自然墙，只在
+    // (22,16) 留 1 格宽的口，并用两对墙把入口到割集之间收成 x=22 的独走廊。
+    // 锚点在正北墙外 ⇒ 只能从顶边中段接近割集。按排序取第一格会取到西北角的 (19,19)，
+    // 那一格离锚点远 4 步；按步数选则落在顶边中段。
+    const cut = ring(25, 25, 6);
+    const outer = new Set(ring(25, 25, 9).map(p => pack(p.x, p.y)));
+    outer.delete(pack(22, 16));
+    for (const [x, y] of [
+      [21, 17],
+      [23, 17],
+      [21, 18],
+      [23, 18],
+    ] as const)
+      outer.add(pack(x, y));
+    const isWall = (x: number, y: number) => outer.has(pack(x, y));
+    const anchor = { x: 22, y: 10 };
+    const plan = planPerimeter(cut, isWall, new Set(), [anchor], { x: 25, y: 25 }, 8);
+    const ramp = plan.ramparts.map(p => pack(p.x, p.y));
+    expect(ramp.length).toBe(1);
+    expect([pack(21, 19), pack(22, 19), pack(23, 19)]).toContain(ramp[0]);
+    expect(ramp[0]).not.toBe(pack(19, 19));
+    // 开了之后锚点确实能走到 hub
+    const after = reach([anchor], new Set(plan.walls.map(p => pack(p.x, p.y))), isWall);
+    expect(after.has(pack(25, 25))).toBe(true);
+  });
+
+  it("锚点在斜向且地形全开：口落在离锚点与 hub 都近的角上", () => {
+    const cut = ring(25, 25, 6);
+    const anchor = { x: 3, y: 3 };
+    const plan = planPerimeter(cut, open, new Set(), [anchor], { x: 25, y: 25 }, 8);
+    const ramp = plan.ramparts.map(p => pack(p.x, p.y));
+    expect(ramp.length).toBe(1);
+    const cost = (p: number) =>
+      Math.max(Math.abs(Math.floor(p / 50) - 3), Math.abs((p % 50) - 3)) +
+      Math.max(Math.abs(Math.floor(p / 50) - 25), Math.abs((p % 50) - 25));
+    expect(cost(ramp[0]!)).toBe(Math.min(...cut.map(c => cost(pack(c.x, c.y)))));
+    expect(ramp[0]).toBeLessThan(pack(19, 20));
+  });
+});

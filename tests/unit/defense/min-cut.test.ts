@@ -492,3 +492,102 @@ describe("事故复现 — 逐建筑叠盾不构成封锁", () => {
     expect(verifyCutBlocksAllPaths(() => false, core, exits, diagonalPair)).toBe(false);
   });
 });
+
+describe("min-cut-defense — 已建屏障计入代价（v6）", () => {
+  // 两条并行走廊：上路在 y=25±half（x 3..39），下路 y=40±1；两端 x≤2 / x≥40 全开把
+  // 出口与核心同时接到两条路上。封锁 = 切断上路（2·half+1 格）或下路（3 格）。
+  function lanes(half: number) {
+    return (x: number, y: number): boolean =>
+      !(x <= 2 || x >= 40 || Math.abs(y - 25) <= half || Math.abs(y - 40) <= 1);
+  }
+  const column = (x: number, y0: number, y1: number) => {
+    const s = new Set<number>();
+    for (let y = y0; y <= y1; y++) s.add(x * 50 + y);
+    return s;
+  };
+  const core = [{ x: 45, y: 25 }];
+  const exits = [
+    { x: 0, y: 25 },
+    { x: 0, y: 40 },
+  ];
+
+  it("割集复用已建屏障：已建那排全部进割集，不再在相邻一排重画", () => {
+    const built = column(10, 24, 26);
+    const result = computeMinCutDefense(lanes(1), core, exits, 30, undefined, built);
+    expect(result.complete).toBe(true);
+    const got = new Set(result.rampartPositions.map(p => p.x * 50 + p.y));
+    for (const p of built) expect(got.has(p)).toBe(true);
+    // 上路沿用 3 格已建，下路左侧另切 3 格新建。
+    expect(result.cutSize).toBe(6);
+    expect(result.newTiles).toBe(3);
+  });
+
+  it("已建格省钱但不无脑沿用：旧线够短就沿用，长过新线代价就改画新线", () => {
+    // 上路中段有一段上下贯通的敞口（x 8..12，y 25±half）：在敞口里切一列能同时封住
+    // 上下两条路。旧线 = 敞口正中那一列已全部建墙。
+    const chamber =
+      (half: number) =>
+      (x: number, y: number): boolean =>
+        !(
+          x <= 2 ||
+          x >= 40 ||
+          Math.abs(y - 25) <= 1 ||
+          Math.abs(y - 40) <= 1 ||
+          (x >= 8 && x <= 12 && Math.abs(y - 25) <= half)
+        );
+    // 7 格已建（代价 7）< 绕开它另切上路 + 下路 6 格新建（代价 18）⇒ 沿用旧线，
+    // 只付下路左侧 3 格新建。
+    const keep = computeMinCutDefense(chamber(3), core, exits, 30, undefined, column(10, 22, 28));
+    expect(keep.complete).toBe(true);
+    expect(keep.newTiles).toBe(3);
+    expect(keep.cutSize).toBe(10);
+    expect(keep.rampartPositions.some(p => p.x === 10 && p.y === 22)).toBe(true);
+    // 21 格已建（代价 21）> 6 格新建（代价 18）⇒ 改画新线，旧墙一格不用。
+    const wide = column(10, 15, 35);
+    const move = computeMinCutDefense(chamber(10), core, exits, 30, undefined, wide);
+    expect(move.complete).toBe(true);
+    expect(move.newTiles).toBe(move.cutSize);
+    expect(move.rampartPositions.some(p => wide.has(p.x * 50 + p.y))).toBe(false);
+  });
+
+  it("不传已建集合时与单位代价最小割一致（割集大小 = 代价）", () => {
+    const plain = computeMinCutDefense(lanes(1), core, exits, 30);
+    const empty = computeMinCutDefense(lanes(1), core, exits, 30, undefined, new Set());
+    expect(empty.cutSize).toBe(plain.cutSize);
+    expect(empty.newTiles).toBe(plain.cutSize);
+    expect([...empty.rampartPositions]).toEqual([...plain.rampartPositions]);
+  });
+
+  it("上限按新建格数算：45 格全新超限失败，其中 35 格已建后只需新建 10 格 ⇒ complete", () => {
+    // 横带 y 4..48（45 格），左端 x≤2 全开（出口），核心占满右端一列（无从局部包围）。
+    const terrain = (x: number, y: number): boolean => !(x <= 2 || (y >= 4 && y <= 48));
+    const bandCore = Array.from({ length: 45 }, (_, i) => ({ x: 46, y: 4 + i }));
+    const leftEdge = Array.from({ length: 50 }, (_, y) => ({ x: 0, y }));
+    const plain = computeMinCutDefense(terrain, bandCore, leftEdge, 40);
+    expect(plain.complete).toBe(false);
+    const mixed = computeMinCutDefense(
+      terrain,
+      bandCore,
+      leftEdge,
+      40,
+      undefined,
+      column(10, 4, 38),
+    );
+    expect(mixed.complete).toBe(true);
+    expect(mixed.cutSize).toBe(45);
+    expect(mixed.newTiles).toBe(10);
+  });
+
+  it("已建集合落在核心格上不影响其不可切割性", () => {
+    const result = computeMinCutDefense(
+      lanes(1),
+      core,
+      exits,
+      30,
+      undefined,
+      new Set([45 * 50 + 25]),
+    );
+    expect(result.complete).toBe(true);
+    expect(result.rampartPositions.some(p => p.x === 45 && p.y === 25)).toBe(false);
+  });
+});

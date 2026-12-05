@@ -35,18 +35,18 @@ const DIRS8: readonly (readonly [number, number])[] = [
   [-1, -1],
 ];
 
-/** 从 seeds 出发在 8 邻接下可达的格集合；barrier 内的格与自然墙不可进入。 */
-function reachable(
+/** 从 seeds 出发在 8 邻接下的步数表（-1 = 不可达）；barrier 内的格与自然墙不可进入。 */
+function distanceMap(
   seeds: readonly PerimeterPos[],
   isWallTerrain: (x: number, y: number) => boolean,
   barrier: ReadonlySet<number>,
-): Set<number> {
-  const seen = new Set<number>();
+): Int32Array {
+  const dist = new Int32Array(2500).fill(-1);
   const queue: number[] = [];
   for (const s of seeds) {
     const p = pack(s.x, s.y);
-    if (isWallTerrain(s.x, s.y) || barrier.has(p) || seen.has(p)) continue;
-    seen.add(p);
+    if (isWallTerrain(s.x, s.y) || barrier.has(p) || dist[p]! >= 0) continue;
+    dist[p] = 0;
     queue.push(p);
   }
   let head = 0;
@@ -59,24 +59,31 @@ function reachable(
       const ny = y + dy;
       if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
       const np = pack(nx, ny);
-      if (seen.has(np) || barrier.has(np) || isWallTerrain(nx, ny)) continue;
-      seen.add(np);
+      if (dist[np]! >= 0 || barrier.has(np) || isWallTerrain(nx, ny)) continue;
+      dist[np] = dist[p]! + 1;
       queue.push(np);
     }
   }
-  return seen;
+  return dist;
 }
 
-/** 该格是否与集合中某格 8 邻接。 */
-function touches(x: number, y: number, set: ReadonlySet<number>): boolean {
+/** 邻接格里在该侧步数表上的最小步数（无邻接格为 -1）。 */
+function nearestNeighbor(packed: number, dist: Int32Array): number {
+  const x = Math.floor(packed / 50);
+  const y = packed % 50;
+  let best = -1;
   for (const [dx, dy] of DIRS8) {
     const nx = x + dx;
     const ny = y + dy;
     if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
-    if (set.has(pack(nx, ny))) return true;
+    const d = dist[pack(nx, ny)]!;
+    if (d >= 0 && (best < 0 || d < best)) best = d;
   }
-  return false;
+  return best;
 }
+
+/** 另开一个通行口至少要省下的步数；省得比这少不值得多付一格 rampart 的衰减。 */
+export const PERIMETER_DETOUR_SLACK = 15;
 
 /**
  * 把割集划分为 wall 与 rampart。
@@ -93,6 +100,12 @@ function touches(x: number, y: number, set: ReadonlySet<number>): boolean {
  * 通行口不靠启发式猜，靠连通性验证：先把整个割集当 wall，逐个检查锚点能否到 hub，
  * 不通就把「同时邻接锚点侧与 hub 侧」的割集格转成 rampart，直到全通。
  * 这样「围城之后自己还能走」是构造性保证，换布局重跑也不会漏。
+ * 开在哪一格按绕路挑：候选格里取「锚点到该格 + 该格到 hub」步数和最小的一格，
+ * 而不是排序上的第一格 —— 后者会把通行口开在死角，让每趟搬运白绕几十拍。
+ *
+ * 「通」不等于「顺」：只按连通性开口，整个圈外只会有一个口，去另一边远矿的搬运工每趟
+ * 都先绕到那个口、再沿圈外折返回去。所以连通之后再看绕路：某锚点经现有通行口到 hub
+ * 的步数，比另开一个口能得到的步数还多出 DETOUR_SLACK 以上，就再开一个。
  *
  * @param cut min-cut 割集（完整封锁集）
  * @param isWallTerrain 自然墙查询
@@ -134,32 +147,59 @@ export function planPerimeter(
   // 否则循环会为它反复找不存在的候选格。
   // 落在割集上的锚点**不排除**：它虽被强制 rampart（可走），但「可走」不等于
   // 「连通到 hub」——最小割未必单层，该格可能只贴外侧。交给下面的连通性检查判。
-  const openReach = reachable([hub], isWallTerrain, new Set());
-  const pending = anchors.filter(a => openReach.has(pack(a.x, a.y)));
+  const openReach = distanceMap([hub], isWallTerrain, new Set());
+  const pending = anchors.filter(a => openReach[pack(a.x, a.y)]! >= 0);
 
   for (let round = 0; round < ordered.length && gates.size < maxGates; round++) {
     const barrier = barrierOf();
-    const inside = reachable([hub], isWallTerrain, barrier);
-    const stranded = pending.find(a => !inside.has(pack(a.x, a.y)));
-    if (!stranded) break;
+    const inside = distanceMap([hub], isWallTerrain, barrier);
 
-    const outside = reachable([stranded], isWallTerrain, barrier);
-    let picked: number | undefined;
-    for (const p of ordered) {
-      const packed = pack(p.x, p.y);
-      if (gates.has(packed)) continue;
-      if (touches(p.x, p.y, outside) && touches(p.x, p.y, inside)) {
-        picked = packed;
-        break;
+    /** 该锚点经现有通行口的绕行步数；不可达为 -1。 */
+    const detourOf = (a: PerimeterPos): number => inside[pack(a.x, a.y)]!;
+
+    /** 给锚点挑绕路最短的候选格及其步数；没有同时贴两侧的格为 undefined。 */
+    const cheapestGate = (a: PerimeterPos): { packed: number; cost: number } | undefined => {
+      const outside = distanceMap([a], isWallTerrain, barrier);
+      let picked: { packed: number; cost: number } | undefined;
+      for (const p of ordered) {
+        const packed = pack(p.x, p.y);
+        if (gates.has(packed)) continue;
+        const fromAnchor = nearestNeighbor(packed, outside);
+        const toHub = nearestNeighbor(packed, inside);
+        if (fromAnchor < 0 || toHub < 0) continue;
+        const cost = fromAnchor + toHub;
+        if (!picked || cost < picked.cost) picked = { packed, cost };
       }
-    }
-    // 找不到同时贴两侧的格 ⇒ 该锚点被自然墙与周界共同隔离，放弃它而不是死循环。
-    if (picked === undefined) {
-      const idx = pending.indexOf(stranded);
-      if (idx >= 0) pending.splice(idx, 1);
+      return picked;
+    };
+
+    // 1) 被关在圈外的锚点优先 —— 不通是硬伤，不看绕路。
+    const strandedIdx = pending.findIndex(a => detourOf(a) < 0);
+    if (strandedIdx >= 0) {
+      const picked = cheapestGate(pending[strandedIdx]!);
+      // 找不到同时贴两侧的格 ⇒ 该锚点被自然墙与周界共同隔离，放弃它而不是死循环。
+      if (!picked) {
+        pending.splice(strandedIdx, 1);
+        continue;
+      }
+      gates.add(picked.packed);
       continue;
     }
-    gates.add(picked);
+    if (pending.length === 0) break;
+
+    // 2) 都连通之后再看绕路：取「另开一个口能省最多」的锚点。
+    let best: { packed: number; saving: number } | undefined;
+    for (const a of pending) {
+      const current = detourOf(a);
+      const gate = cheapestGate(a);
+      if (!gate) continue;
+      const saving = current - gate.cost;
+      if (saving > PERIMETER_DETOUR_SLACK && (!best || saving > best.saving)) {
+        best = { packed: gate.packed, saving };
+      }
+    }
+    if (!best) break;
+    gates.add(best.packed);
   }
 
   return { walls: asWall(), ramparts: asRampart() };
