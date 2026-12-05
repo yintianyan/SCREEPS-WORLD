@@ -1,5 +1,5 @@
 /** Industry actions — 矿物/化合物搬运（lab 供料、矿物回收）。 */
-import type { ActionCandidate } from "../action-types";
+import type { ActionCandidate, ActionContext } from "../action-types";
 import { ACTION_RANGE_NEAR, countedIntent, runAction } from "./helpers";
 import { CONFIG } from "../../../config";
 import { globalCache } from "../../../kernel/global-cache";
@@ -464,13 +464,50 @@ type TerminalRescueTarget =
   | { phase: "withdraw"; source: StructureTerminal; amount: number }
   | { phase: "deposit"; dest: StructureStorage };
 
+/** terminalEnergyRescue 的档位：storage 回灌到哪条水位为止。 */
+export interface TerminalRescueOptions {
+  /**
+   * storage 回灌目标。缺省 = 运营危机地板（只救急）。
+   * 传更高的水位（如升级冲刺线）即「增长回灌」：把滞留在 terminal 的能量放进
+   * 可被消费阶梯读到的 storage。
+   */
+  storageFloor?: number;
+  /**
+   * 让位核心填充：spawn/extension 缺能量时不抢运力（已取到手的负载照常送完）。
+   * 增长回灌是常态任务而非急救，不能长期霸占分发泵、把孵化现金抽干。
+   */
+  yieldToCoreFill?: boolean;
+}
+
+/** 回灌目标参数的默认值（缺省即改造前的危机地板语义）。 */
+const RESCUE_DEFAULTS: Required<TerminalRescueOptions> = {
+  storageFloor: CONFIG.market.storageEnergyFloor,
+  yieldToCoreFill: false,
+};
+
+/** spawn/extension 是否有缺口（核心填充需求）。 */
+function coreFillNeeded(ac: ActionContext): boolean {
+  for (const t of ac.snapshot.fillTargets) {
+    if (t.structureType === STRUCTURE_SPAWN || t.structureType === STRUCTURE_EXTENSION) return true;
+  }
+  return false;
+}
+
 /**
  * terminal 高储 + storage 低储时的优先补水。
  *
  * 只搬 terminal 超过运营目标的部分，并锁定到存入 storage 为止，避免半载后
- * 被普通任务改道、或反向被 nuke 抢救搬回 terminal。storage 达到运营地板即退出。
+ * 被普通任务改道、或反向被 nuke 抢救搬回 terminal。storage 达到回灌目标即退出。
+ *
+ * 为什么要有「增长回灌」档：危机地板只有 2.5 万，而升级编制的解锁线是升级冲刺
+ * 水位 5 万（到线才从 1 只小编制升到 3 只大编制）。线上两个 RCL7 幸房于是被钉在
+ * 均衡上——回灌把 storage 补到 2.5 万就停，terminal 里各躺着约 19 万能量，
+ * 而所有消费阶梯只读 storage：能量在房里，升级却按「穷房」编制爬行。
  */
-export function terminalEnergyRescue(): ActionCandidate<TerminalRescueTarget> {
+export function terminalEnergyRescue(
+  options: TerminalRescueOptions = {},
+): ActionCandidate<TerminalRescueTarget> {
+  const { storageFloor, yieldToCoreFill } = { ...RESCUE_DEFAULTS, ...options };
   return {
     name: "haul:terminal-energy-rescue",
     resolve: ac => {
@@ -479,7 +516,7 @@ export function terminalEnergyRescue(): ActionCandidate<TerminalRescueTarget> {
       if (!terminal || !storage) return undefined;
 
       const storageEnergy = storage.store.getUsedCapacity(RESOURCE_ENERGY);
-      if (storageEnergy >= CONFIG.market.storageEnergyFloor) {
+      if (storageEnergy >= storageFloor) {
         delete ac.creep.memory.terminalRescue;
         return undefined;
       }
@@ -495,6 +532,7 @@ export function terminalEnergyRescue(): ActionCandidate<TerminalRescueTarget> {
         return { phase: "deposit", dest: storage };
       }
       if (carried > 0) return undefined;
+      if (yieldToCoreFill && coreFillNeeded(ac)) return undefined;
 
       const policy = getEnergyPolicyForStorage(storage.store);
       const terminalEnergy = terminal.store.getUsedCapacity(RESOURCE_ENERGY);
@@ -502,7 +540,7 @@ export function terminalEnergyRescue(): ActionCandidate<TerminalRescueTarget> {
       const amount = Math.min(
         ac.creep.store.getFreeCapacity(RESOURCE_ENERGY),
         terminalEnergy - policy.terminalEnergyTarget,
-        CONFIG.market.storageEnergyFloor - storageEnergy,
+        storageFloor - storageEnergy,
       );
       if (amount <= 0) return undefined;
       return { phase: "withdraw", source: terminal, amount };
@@ -517,7 +555,7 @@ export function terminalEnergyRescue(): ActionCandidate<TerminalRescueTarget> {
         } else if (
           result === OK ||
           result === ERR_FULL ||
-          target.dest.store.getUsedCapacity(RESOURCE_ENERGY) >= CONFIG.market.storageEnergyFloor
+          target.dest.store.getUsedCapacity(RESOURCE_ENERGY) >= storageFloor
         ) {
           delete ac.creep.memory.terminalRescue;
         }

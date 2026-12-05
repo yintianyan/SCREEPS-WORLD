@@ -1,5 +1,6 @@
 /** Distributor */
 import type { Priority } from "../../kernel/contracts";
+import { CONFIG } from "../../config";
 import type { ActionCandidate, ActionContext, RolePolicy } from "../engine/action-types";
 import {
   distributorFillTarget,
@@ -188,6 +189,22 @@ function distributorFillValue(ac: ActionContext, t: AnyOwnedStructure): number {
   return ledgerValue(ledger, "fill-core", 70);
 }
 
+/**
+ * 增长回灌：把 terminal 超出运费储备的能量回灌到 storage 的升级冲刺水位。
+ *
+ * terminal 是到货口（危机买能、跨房互济都落在 terminal），而升级编制、远矿开点、
+ * 互济捐赠资格这些消费阶梯只读 storage。只救急到危机地板时，滞留 terminal 的能量
+ * 对增长不可见。目标取升级冲刺水位而不是另立一条：那是 upgrader 从 1 只小编制
+ * 升到 3 只大编制的解锁线，回灌到别处要么够不着、要么白搬。
+ * 让位核心填充：spawn/extension 缺能量时先去填，回灌不得把孵化现金抽干。
+ */
+function growthTerminalRescue() {
+  return terminalEnergyRescue({
+    storageFloor: CONFIG.economy.waterlines.sprintStorage,
+    yieldToCoreFill: true,
+  });
+}
+
 const policy: RolePolicy = {
   park: true,
   isDistributor: true,
@@ -199,7 +216,9 @@ const policy: RolePolicy = {
   gate: distributorGate,
   acquire: [
     // terminal 高储 + storage 低储：优先把已买能量搬进可分发库存。
-    terminalEnergyRescue(),
+    // distributor 是 storage↔sink 的专用泵，由它按升级冲刺水位做增长回灌（见
+    // growthTerminalRescue 的注释）；hauler 仍只按危机地板救急，不抽走采集→spawn 的运力。
+    growthTerminalRescue(),
     // Phase 1：deliver 租约指定的取能源优先。
     withdrawAssignedSource(),
     // nuke 资产抢救（nuke 警报房才激活，常态零开销）：storage → terminal 搬运，
@@ -237,7 +256,7 @@ const policy: RolePolicy = {
 
   work: [
     // 救援锁定的能量直存 storage，优先级高于普通填充与 lab 供料。
-    scored(terminalEnergyRescue(), () => 210),
+    scored(growthTerminalRescue(), () => 210),
     // Phase 1：deliver 租约指定的目标优先（目标满时 resolve 返回 undefined，自动回落）。
     scored(deliverAssignedTarget(), () => 140),
     // nuke 资产抢救（deposit 相）— 置顶理由同 acquire 链。
