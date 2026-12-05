@@ -1191,6 +1191,8 @@ export function haulTripCounters(
     wait: 0,
     load: 0,
     cap: 0,
+    home: 0,
+    outbound: 0,
   });
 }
 

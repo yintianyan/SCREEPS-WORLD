@@ -1,8 +1,8 @@
 /**
- * 远矿搬运逐趟账本 — 把「到货只有模型一半」拆成装载率 / 等货占比 / 趟耗时三个可判读数。
+ * 远矿搬运逐趟账本 — 把「到货只有模型一半」拆成装载率 / 等货 / 主房逗留 / 出门通勤四段。
  *
  * 钉住三件事：
- * 1. 趟状态机的开始/等货/完成边界（纯函数）；
+ * 1. 趟状态机的完整周期边界（主房卸空 → 主房卸空）与四段拆分（纯函数）；
  * 2. 角色挂点不改行为（gate 恒 true）且只在 acquire 态扫货源；
  * 3. 账本镜像的派生读数口径唯一。
  */
@@ -70,11 +70,48 @@ describe("趟状态机 observeHaulTrip", () => {
     expect(st?.l).toBe(1050);
   });
 
-  it("完成：主房 + 在途 + 背包空 ⇒ 产出本趟；等货不超过耗时", () => {
-    const prev: HaulTripState = { s: 500, w: 999, l: 950 };
+  it("完成：主房 + 已载过货 + 背包空 ⇒ 产出本趟并立即开始下一趟；等货不超过耗时", () => {
+    const prev: HaulTripState = { s: 500, w: 999, l: 950, d: 505, f: 545 };
     const out = observeHaulTrip(prev, ob({ inHome: true, tick: 650, capacity: 1000 }));
-    expect(out.completed).toEqual({ ticks: 150, wait: 150, load: 950, cap: 1000, full: true });
-    expect(out.state).toBeUndefined();
+    expect(out.completed).toEqual({
+      ticks: 150,
+      wait: 150,
+      load: 950,
+      cap: 1000,
+      full: true,
+      home: 5,
+      outbound: 40,
+    });
+    expect(out.state).toEqual({ s: 650, w: 0, l: 0, d: 650 });
+  });
+
+  it("首趟无出门段：home/outbound 为 undefined", () => {
+    const done = observeHaulTrip(
+      { s: 500, w: 0, l: 950, f: 510 },
+      ob({ inHome: true, tick: 650 }),
+    ).completed!;
+    expect(done.home).toBeUndefined();
+    expect(done.outbound).toBeUndefined();
+  });
+
+  it("主房逗留与出门通勤的拆分：d 取离开主房前最后一拍，f 取首次载到货", () => {
+    let st: HaulTripState | undefined = { s: 1000, w: 0, l: 0, d: 1000 };
+    // 在主房逗留 3 拍（每拍刷新 d）
+    for (let t = 1001; t <= 1003; t++) {
+      st = observeHaulTrip(st, ob({ inHome: true, tick: t })).state;
+    }
+    expect(st?.d).toBe(1003);
+    // 通勤途中不改变 d
+    st = observeHaulTrip(st, ob({ tick: 1010 })).state;
+    expect(st?.d).toBe(1003);
+    // 到远矿空手 2 拍（无货），第 3 拍载到货
+    st = observeHaulTrip(st, ob({ inRemote: true, tick: 1020, sourceAvailable: false })).state;
+    st = observeHaulTrip(st, ob({ inRemote: true, tick: 1021, sourceAvailable: false })).state;
+    st = observeHaulTrip(st, ob({ inRemote: true, tick: 1022, carried: 400 })).state;
+    expect(st?.f).toBe(1022);
+    expect(st?.w).toBe(2);
+    const done = observeHaulTrip(st, ob({ inHome: true, tick: 1200 })).completed!;
+    expect(done).toMatchObject({ home: 3, outbound: 19, wait: 2, ticks: 200, load: 400 });
   });
 
   it("主房还有余货 ⇒ 不完成，只更新载量", () => {
@@ -107,11 +144,37 @@ describe("账本 bumpHaulTrip / haulTripReadout", () => {
     wait: 0,
     load: 0,
     cap: 0,
+    home: 0,
+    outbound: 0,
+  });
+
+  it("旧进程留下的账本行缺 home/outbound 两列 ⇒ 按 0 起算，不产生 NaN", () => {
+    const legacy = {
+      trips: 1,
+      fullTrips: 1,
+      partialTrips: 0,
+      ticks: 100,
+      wait: 0,
+      load: 1000,
+      cap: 1000,
+    } as unknown as HaulTripCounters;
+    bumpHaulTrip(legacy, {
+      ticks: 100,
+      wait: 0,
+      load: 1000,
+      cap: 1000,
+      full: true,
+      home: 8,
+      outbound: 30,
+    });
+    expect(legacy.home).toBe(8);
+    expect(legacy.outbound).toBe(30);
+    expect(Number.isNaN(haulTripReadout(legacy).homeShare)).toBe(false);
   });
 
   it("满载趟与欠载趟分桶累计", () => {
     const c = zero();
-    bumpHaulTrip(c, { ticks: 100, wait: 10, load: 1000, cap: 1000, full: true });
+    bumpHaulTrip(c, { ticks: 100, wait: 10, load: 1000, cap: 1000, full: true, home: 5, outbound: 20 });
     bumpHaulTrip(c, { ticks: 300, wait: 150, load: 300, cap: 1000, full: false });
     expect(c).toEqual({
       trips: 2,
@@ -121,17 +184,29 @@ describe("账本 bumpHaulTrip / haulTripReadout", () => {
       wait: 160,
       load: 1300,
       cap: 2000,
+      home: 5,
+      outbound: 20,
     });
     const r = haulTripReadout(c);
     expect(r.avgTicks).toBe(200);
     expect(r.loadRatio).toBeCloseTo(0.65);
     expect(r.waitShare).toBeCloseTo(0.4);
+    expect(r.homeShare).toBeCloseTo(0.0125);
+    expect(r.outboundShare).toBeCloseTo(0.05);
     expect(r.energyPerHaulerTick).toBeCloseTo(3.25);
   });
 
   it("空账本读数全为 0，不产生 NaN", () => {
     const r = haulTripReadout(zero());
-    expect(r).toEqual({ trips: 0, avgTicks: 0, loadRatio: 0, waitShare: 0, energyPerHaulerTick: 0 });
+    expect(r).toEqual({
+      trips: 0,
+      avgTicks: 0,
+      loadRatio: 0,
+      waitShare: 0,
+      homeShare: 0,
+      outboundShare: 0,
+      energyPerHaulerTick: 0,
+    });
   });
 });
 
@@ -210,17 +285,18 @@ describe("角色挂点 observeRemoteHaulTrip", () => {
     expect(c.memory.haulTrip.l).toBe(1000);
   });
 
-  it("回主房卸空 ⇒ 完成一趟记进目标房账本并清状态", () => {
+  it("回主房卸空 ⇒ 完成一趟记进目标房账本，并立即开始下一趟（状态不删）", () => {
     const c = hauler({
       room: "W37S58",
       home: "W37S58",
       mode: "acquire",
       carried: 0,
       capacity: 1000,
-      trip: { s: g().Game.time + 1 - 200, w: 40, l: 420 },
+      trip: { s: g().Game.time + 1 - 200, w: 40, l: 420, d: g().Game.time + 1 - 195, f: g().Game.time + 1 - 150 },
     });
+    const now = g().Game.time;
     observeRemoteHaulTrip(c);
-    expect(c.memory.haulTrip).toBeUndefined();
+    expect(c.memory.haulTrip).toEqual({ s: now, w: 0, l: 0, d: now });
     expect(haulTripCounters("W37S57")).toEqual({
       trips: 1,
       fullTrips: 0,
@@ -229,6 +305,8 @@ describe("角色挂点 observeRemoteHaulTrip", () => {
       wait: 40,
       load: 420,
       cap: 1000,
+      home: 5,
+      outbound: 45,
     });
     expect(globalCache().haulTripLedger?.W37S57?.trips).toBe(1);
   });
