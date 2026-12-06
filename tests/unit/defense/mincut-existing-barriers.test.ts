@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { resetGlobals } from "../../support/factories";
 import {
+  memoizedPerimeter,
   remoteGateAnchors,
   roomDirection,
   staleBarrierPositions,
@@ -238,5 +239,23 @@ describe("defense-planner — 已建墙进签名与遗墙清理（整链）", ()
           destroyed.every(p => t.key !== `defense.mincut.rampart.${p.replace(",", ".")}`),
       ),
     ).toEqual([]);
+  });
+});
+
+describe("memoizedPerimeter — 周界划分记忆", () => {
+  it("同一房同一指纹不重算；指纹变了才重算；不同房互不干扰", () => {
+    const empty = { walls: [], ramparts: [] };
+    let calls = 0;
+    const compute = () => {
+      calls++;
+      return empty;
+    };
+    expect(memoizedPerimeter("W7N4", "a", compute)).toBe(empty);
+    expect(memoizedPerimeter("W7N4", "a", compute)).toBe(empty);
+    expect(calls).toBe(1);
+    expect(memoizedPerimeter("W7N4", "b", compute)).toBe(empty);
+    expect(calls).toBe(2);
+    expect(memoizedPerimeter("W8N4", "b", compute)).toBe(empty);
+    expect(calls).toBe(3);
   });
 });

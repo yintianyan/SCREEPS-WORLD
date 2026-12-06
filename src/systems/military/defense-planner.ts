@@ -10,7 +10,11 @@ import {
 } from "../../domain/layout/validation";
 import { computeMinCutDefense, MINCUT_ALGO_VERSION } from "../../domain/layout/min-cut-defense";
 import { isTowerCovered, towerCoverageRatio } from "../../domain/defense/fortification";
-import { planPerimeter, type PerimeterPos } from "../../domain/defense/perimeter";
+import {
+  planPerimeter,
+  type PerimeterPlan,
+  type PerimeterPos,
+} from "../../domain/defense/perimeter";
 import { globalCache, type MinCutCache, type ExitCache } from "../../kernel/global-cache";
 import { COMPACT_CORE_V2 } from "../../domain/layout/templates/compact-core-v2";
 import { isRoomInDefense } from "../../domain/layout/dismantle";
@@ -356,6 +360,27 @@ export function staleBarrierPositions(
   return out.sort((a, b) => a - b);
 }
 
+/**
+ * 周界划分的记忆化结果（房名 → 输入指纹与划分）。本系统每 10 拍对每个自有房跑一遍，
+ * 而绝大多数拍里割集、已建屏障、锚点都没变 —— 绕路判定每轮要做十来次全房步数搜索，
+ * 实测单次约 3ms，不记一下就是每拍白付约 0.5 CPU。输入指纹取割集缓存签名（已含核心
+ * 结构、蓝图与已建屏障）加锚点与占用格来源的数量。
+ */
+const perimeterMemo = new Map<string, { key: string; plan: PerimeterPlan }>();
+
+/** 输入没变就复用上次的划分；变了才重算并覆盖。纯记忆化，不改任何决策。 */
+export function memoizedPerimeter(
+  roomName: string,
+  key: string,
+  compute: () => PerimeterPlan,
+): PerimeterPlan {
+  const hit = perimeterMemo.get(roomName);
+  if (hit && hit.key === key) return hit.plan;
+  const plan = compute();
+  perimeterMemo.set(roomName, { key, plan });
+  return plan;
+}
+
 /** 每次规划最多拆几格遗墙 —— destroy 是同步操作，摊开到多个周期做。 */
 const MAX_STALE_BARRIER_REMOVALS_PER_RUN = 2;
 
@@ -530,13 +555,23 @@ function planDefense(
             .map(([room]) => room)
         : [];
       anchors.push(...remoteGateAnchors(snapshot.roomName, activeRemotes, getTerrain, hub));
-      const plan = planPerimeter(
-        cutResult.rampartPositions,
-        getTerrain,
-        occupied,
-        anchors,
-        hub,
-        CONFIG.defense.maxPerimeterGates,
+      const anchorKey = anchors
+        .map(a => a.x * 50 + a.y)
+        .sort((a, b) => a - b)
+        .join(",");
+      const plan = memoizedPerimeter(
+        snapshot.roomName,
+        // 割集缓存签名已含核心结构、蓝图与全部已建屏障；占用格只可能在结构增减时变。
+        `${withAlgoVersion(coreSig)}|${anchorKey}|${occupied.size}`,
+        () =>
+          planPerimeter(
+            cutResult.rampartPositions,
+            getTerrain,
+            occupied,
+            anchors,
+            hub,
+            CONFIG.defense.maxPerimeterGates,
+          ),
       );
 
       // 入队顺序必须是通行口在前、硬墙在后：后台配额每房只有 16 个名额，且队列里只要还有

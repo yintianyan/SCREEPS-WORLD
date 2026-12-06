@@ -54,3 +54,24 @@ describe("collectBuyOrderResources", () => {
     expect([...collectBuyOrderResources(cache({}, 1000), 1300, 250)]).toEqual([]);
   });
 });
+
+describe("collectBuyOrderResources — 同拍记忆", () => {
+  it("同一份缓存同一拍返回同一个集合；换拍或换缓存重算", () => {
+    const cache = {
+      tick: 100,
+      orders: {
+        "buy/OH": [{ id: "1", price: 10, amount: 100 }],
+        "buy/X": [{ id: "2", price: 1, amount: 0 }],
+        "sell/Z": [{ id: "3", price: 1, amount: 5 }],
+      },
+    };
+    const first = collectBuyOrderResources(cache, 110, 1000);
+    expect([...first]).toEqual(["OH"]);
+    expect(collectBuyOrderResources(cache, 110, 1000)).toBe(first);
+    expect(collectBuyOrderResources(cache, 111, 1000)).not.toBe(first);
+    const other = collectBuyOrderResources({ tick: 100, orders: {} }, 111, 1000);
+    expect(other.size).toBe(0);
+    // 换回原缓存原拍仍然正确（记忆只留最近一笔，重算结果一致）
+    expect([...collectBuyOrderResources(cache, 111, 1000)]).toEqual(["OH"]);
+  });
+});
