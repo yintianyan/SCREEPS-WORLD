@@ -255,6 +255,76 @@ export function recordActionCpu(key: string, cost: number): void {
   }
 }
 
+/**
+ * 抽样动作剖析：每只 creep 每 ACTION_SAMPLE_PERIOD 拍被抽中 1 拍，量它本拍整段角色逻辑
+ * 与各候选 resolve/execute 的耗时。全量剖析（CONFIG.debug.actionProfiling）每拍每只多
+ * 十几次 getUsed，线上长开不划算；抽样 1/25 把开销压到约 0.2 CPU/拍量级，换来一份能落
+ * Memory 的热点榜 —— 「采集阶段 8 CPU/拍，其中多少是选动作的框架开销」只能靠它回答。
+ */
+export const ACTION_SAMPLE_PERIOD = 25;
+/** 出榜的窗口长度（拍）。 */
+export const ACTION_SAMPLE_WINDOW = 600;
+
+/** 抽样账本的一行（heap，纯观测）。 */
+export interface ActionSampleRow {
+  /** 抽中的次数。 */
+  c: number;
+  /** 抽中那些拍的耗时之和。 */
+  total: number;
+  /** 单次最大耗时。 */
+  max: number;
+}
+
+/** 这只 creep 本拍是否被抽中：按名字散列错开，每拍约 1/PERIOD 的 creep 被量。 */
+export function actionSampled(creepName: string): boolean {
+  let h = 0;
+  for (let i = 0; i < creepName.length; i++) h = (h * 31 + creepName.charCodeAt(i)) | 0;
+  const period = ACTION_SAMPLE_PERIOD;
+  return ((h % period) + period) % period === Game.time % period;
+}
+
+/** 记一笔抽样耗时；窗口起点在首笔时落。 */
+export function recordActionSample(key: string, cost: number): void {
+  const g = globalCache();
+  if (g.actionSampleSince === undefined) g.actionSampleSince = Game.time;
+  const ledger = (g.actionSampleLedger ??= {});
+  const row = ledger[key];
+  if (row) {
+    row.c++;
+    row.total += cost;
+    if (cost > row.max) row.max = cost;
+  } else {
+    ledger[key] = { c: 1, total: cost, max: cost };
+  }
+}
+
+/**
+ * 把抽样账本换算成「每拍 CPU」的热点榜并清空窗口。
+ * 抽中率是 1/PERIOD，所以某键的每拍耗时 = 抽中耗时之和 × PERIOD / 窗口拍数。
+ */
+export function actionSampleReadout(maxRows = 40): {
+  ticks: number;
+  since: number;
+  rows: { key: string; cpuPerTick: number; callsPerTick: number; max: number }[];
+} {
+  const g = globalCache();
+  const since = g.actionSampleSince;
+  if (since === undefined || !g.actionSampleLedger) return { ticks: 0, since: Game.time, rows: [] };
+  const ticks = Math.max(1, Game.time - since);
+  const rows = Object.entries(g.actionSampleLedger)
+    .map(([key, r]) => ({
+      key,
+      cpuPerTick: (r.total * ACTION_SAMPLE_PERIOD) / ticks,
+      callsPerTick: (r.c * ACTION_SAMPLE_PERIOD) / ticks,
+      max: r.max,
+    }))
+    .sort((a, b) => b.cpuPerTick - a.cpuPerTick)
+    .slice(0, maxRows);
+  g.actionSampleLedger = undefined;
+  g.actionSampleSince = Game.time;
+  return { ticks, since, rows };
+}
+
 /** 获取当前 tick 的 action profiling 数据（按 totalCpu 降序排序）。 */
 export function getActionCpuSnapshot(): ReadonlyMap<string, ActionCpuEntry> | undefined {
   const g = globalCache();

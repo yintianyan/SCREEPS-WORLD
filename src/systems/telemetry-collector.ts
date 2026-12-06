@@ -1,6 +1,7 @@
 /** Telemetry Collector */
 
 import { packEventPayload } from "../kernel/event-log";
+import { ACTION_SAMPLE_WINDOW, actionSampleReadout } from "../kernel/safe-run";
 import type { Priority, System, TickContext } from "../kernel/contracts";
 import { CONFIG } from "../config";
 import { globalCache, type CpuRateSnapshot } from "../kernel/global-cache";
@@ -730,6 +731,24 @@ function sampleMemorySize(_tick: number): void {
       if (v && Object.keys(v).length > 0) {
         (Memory.kernel.stats as any)[m.memory] = { ...v };
       }
+    }
+    // 抽样动作剖析：窗口满 ACTION_SAMPLE_WINDOW 拍才出榜并清账本 —— 窗口太短时每键只有几笔，
+    // 外推后的排序是噪声。
+    if (
+      g.actionSampleSince !== undefined &&
+      Game.time - g.actionSampleSince >= ACTION_SAMPLE_WINDOW
+    ) {
+      const out = actionSampleReadout();
+      (Memory.kernel.stats.actionSample as unknown) = {
+        ticks: out.ticks,
+        since: out.since,
+        rows: out.rows.map(r => ({
+          key: r.key,
+          cpuPerTick: round2(r.cpuPerTick),
+          callsPerTick: round2(r.callsPerTick),
+          max: round2(r.max),
+        })),
+      };
     }
     // 收口：empire-health 四键原为 heap-only（换码即失，判效只能靠日志行+人工探针）。
     // empireHealth/autonomyStatus 是小结形状全量拷贝；recoveryActions 截断 top10 + 留痕列

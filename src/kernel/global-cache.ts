@@ -378,6 +378,10 @@ export interface GlobalCache {
   actionCpuWindow?: Map<string, ActionCpuEntry>;
   /** actionCpuWindow 的起始拍。 */
   actionCpuWindowSince?: number;
+  /** 抽样动作剖析账本（key → 次数/耗时和/最大值）；语义见 kernel/safe-run 的 recordActionSample。 */
+  actionSampleLedger?: Record<string, import("./safe-run").ActionSampleRow>;
+  /** 抽样账本当前窗口的起始拍（首笔落下时记，读出后重置）。 */
+  actionSampleSince?: number;
   /** Traffic Manager 的 per-tick 移动意图/锚定账本（intent.ts 构建，traffic-manager 消费）。 */
   __moveIntents?: import("../creeps/movement/intent").IntentLedger;
   /** per-tick 全局 site 创建计数器（construction-manager 与 remote-mining-manager 共享）。

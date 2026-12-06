@@ -659,6 +659,15 @@ declare global {
        * 字段语义见 domain/remote/haul-trip —— 纯观测，无消费者做决策。
        */
       haulTrip?: Record<string, import("../domain/remote/haul-trip").HaulTripCounters>;
+      /**
+       * 抽样动作剖析热点榜（每 600 拍一份；rows 按 cpuPerTick 降序截断）。
+       * cpuPerTick/callsPerTick 已按抽样率 1/25 外推成「全编制每拍」口径；纯观测。
+       */
+      actionSample?: {
+        ticks: number;
+        since: number;
+        rows: { key: string; cpuPerTick: number; callsPerTick: number; max: number }[];
+      };
       /** 业务动作回执（last-only，纯观测，不参与决策）。 */
       obs?: import("../kernel/observability").BusinessObservations;
       /** 贸易决策实测账本快照（terminal-manager 写 heap，本处落一份供体检读）。 */

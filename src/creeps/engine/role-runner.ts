@@ -17,7 +17,7 @@ import { parkIdleCreep } from "../movement";
 import { drawStatusLight } from "./status-light";
 import { interceptForBoost } from "./boost-report";
 import { CONFIG } from "../../config";
-import { recordActionCpu } from "../../kernel/safe-run";
+import { actionSampled, recordActionCpu, recordActionSample } from "../../kernel/safe-run";
 import { runUtilityArbitration } from "./arbiter";
 import { recordRoleObservation } from "../../kernel/observability";
 import { globalCache } from "../../kernel/global-cache";
@@ -43,6 +43,9 @@ export function defineRole(name: string, priority: Priority, policy: RolePolicy)
     combat: policy.combat === true,
     run(creep: Creep, ctx: TickContext): void {
       // finally 块在 CONFIG.debug.statusLight 关闭时为零开销（函数内首行即 return）。
+      // 抽样剖析：抽中的那一拍量整段角色逻辑与各候选耗时；没抽中时零开销。
+      const sampled = actionSampled(creep.name);
+      const runStart = sampled ? Game.cpu.getUsed() : 0;
       try {
         // 修复：去掉非空断言。home 为空时跳过 snapshot 依赖逻辑，
         // 直接到 ensureHome（它会用 creep.room.name 设置 home）。下一 tick 正常工作。
@@ -203,11 +206,21 @@ export function defineRole(name: string, priority: Priority, policy: RolePolicy)
             }
           }
         } else {
-          if (useUtility && runUtilityArbitration(ac, candidates, policy.decisionInterval)) return;
+          if (useUtility) {
+            const before = sampled ? Game.cpu.getUsed() : 0;
+            const handled = runUtilityArbitration(ac, candidates, policy.decisionInterval);
+            if (sampled) recordActionSample(`${name}/utility`, Game.cpu.getUsed() - before);
+            if (handled) return;
+          }
           for (const candidate of candidates) {
+            const key = `${name}/${candidate.name}`;
+            let before = sampled ? Game.cpu.getUsed() : 0;
             const target = candidate.resolve?.(ac);
+            if (sampled) recordActionSample(`${key}/resolve`, Game.cpu.getUsed() - before);
             if (target !== undefined) {
+              before = sampled ? Game.cpu.getUsed() : 0;
               candidate.execute(ac, target);
+              if (sampled) recordActionSample(`${key}/execute`, Game.cpu.getUsed() - before);
               return;
             }
           }
@@ -233,6 +246,7 @@ export function defineRole(name: string, priority: Priority, policy: RolePolicy)
           recordRoleObservation(creep, { exit: "no-candidate", candidate: name });
         }
       } finally {
+        if (sampled) recordActionSample(`${name}/<role-run>`, Game.cpu.getUsed() - runStart);
         drawStatusLight(creep);
       }
     },
