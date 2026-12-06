@@ -2,7 +2,7 @@
 import { CONFIG } from "../../../config";
 import type { ActionCandidate } from "../action-types";
 import { moveToTarget, registerAnchor } from "../../movement";
-import { countedIntent } from "./helpers";
+import { countedIntent, sampleSpan } from "./helpers";
 import { bumpEnergyCounter, globalCache } from "../../../kernel/global-cache";
 
 /** upgradeController 的交互距离（官方机制：range ≤ 3 可升级）。 */
@@ -126,8 +126,12 @@ export function stationaryUpgrade(): ActionCandidate<StationaryUpgradeTarget> {
     execute: (ac, t) => {
       // 同 tick 取 + 升：稳态下 carry 恒接近满，升级永不断粮（满 WORK 效率）。返回码无需处理 —
       // carry 满时 withdraw 返回 ERR_FULL（无害 no-op），下一 tick 升级腾出空间即补。
-      countedIntent("withdraw", () => ac.creep.withdraw(t.source, RESOURCE_ENERGY));
-      countUpgrade(ac.creep, t.controller);
+      sampleSpan(ac.creep, "upgrade:stationary#withdraw-intent", () =>
+        countedIntent("withdraw", () => ac.creep.withdraw(t.source, RESOURCE_ENERGY)),
+      );
+      sampleSpan(ac.creep, "upgrade:stationary#upgrade", () =>
+        countUpgrade(ac.creep, t.controller),
+      );
       // 站桩锚定：防被过路 creep 从取能/升级位推离。
       registerAnchor(ac.creep, CONFIG.movement.trafficPriority.anchorStation);
     },

@@ -2,6 +2,7 @@
 import { moveToTarget } from "../../movement";
 import { recordIntent } from "../../../kernel/telemetry";
 import { bumpEnergyCounter, bumpRemoteOpLedger } from "../../../kernel/global-cache";
+import { actionSampled, recordActionSample } from "../../../kernel/safe-run";
 
 /**
  * P3 能量核算入账字段（intent 计量子集）。
@@ -22,6 +23,19 @@ export type CountedField = "pickedUp" | "repaired" | "imported";
 export function countedIntent<T extends number>(kind: string, invoke: () => T): T {
   const result = invoke();
   recordIntent(kind, result);
+  return result;
+}
+
+/**
+ * 抽样计时段：只在「本只 creep 本拍被抽样」时用 getUsed 夹一段代码并把耗时记进抽样账本，
+ * 没抽中时零开销直通。用来把一个 execute 再拆开（签发 / 移动 / 判定各占多少），
+ * 回答「站桩动作每拍 0.28 CPU 里有多少是引擎签发的固定价」。
+ */
+export function sampleSpan<T>(creep: Creep, key: string, fn: () => T): T {
+  if (!actionSampled(creep.name)) return fn();
+  const before = Game.cpu.getUsed();
+  const result = fn();
+  recordActionSample(key, Game.cpu.getUsed() - before);
   return result;
 }
 

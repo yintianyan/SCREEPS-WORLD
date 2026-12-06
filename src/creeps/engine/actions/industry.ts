@@ -1,6 +1,6 @@
 /** Industry actions — 矿物/化合物搬运（lab 供料、矿物回收）。 */
 import type { ActionCandidate, ActionContext } from "../action-types";
-import { ACTION_RANGE_NEAR, countedIntent, runAction } from "./helpers";
+import { ACTION_RANGE_NEAR, countedIntent, runAction, sampleSpan } from "./helpers";
 import { CONFIG } from "../../../config";
 import { globalCache } from "../../../kernel/global-cache";
 import { getObjectById } from "../../support/obj-cache";
@@ -961,13 +961,13 @@ export function terminalExportLane(): ActionCandidate<TerminalLaneTarget> {
         terminalStocks: storeToStocks(terminal.store),
         terminalFree: terminal.store.getFreeCapacity() ?? 0,
         homeMineral: ac.snapshot.minerals[0]?.mineralType,
-        buyOrderResources: collectBuyOrderResources(
-          globalCache().marketOrderCache,
-          Game.time,
-          MARKET_CACHE_TTL,
+        buyOrderResources: sampleSpan(ac.creep, "haul:terminal-export-lane#buy-orders", () =>
+          collectBuyOrderResources(globalCache().marketOrderCache, Game.time, MARKET_CACHE_TTL),
         ),
         surplusCompounds: globalCache().surplusCompounds?.items,
-        aidNeeds: collectAidNeeds(ac.snapshot.roomName),
+        aidNeeds: sampleSpan(ac.creep, "haul:terminal-export-lane#aid-needs", () =>
+          collectAidNeeds(ac.snapshot.roomName),
+        ),
         reserveFree: CONFIG.market.buyFreeCapacityFloor,
         sellReserve: CONFIG.market.sellReserve,
       });

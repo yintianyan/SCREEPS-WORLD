@@ -131,3 +131,17 @@ describe("telemetry 出榜窗口", () => {
     expect(ACTION_SAMPLE_WINDOW).toBe(600);
   });
 });
+
+describe("sampleSpan — 把 execute 再拆段", () => {
+  it("抽中的拍记一段并透传返回值；没抽中的拍不记", async () => {
+    const { sampleSpan } = await import("../../../src/creeps/engine/actions/helpers");
+    Game.time = 1000;
+    expect(actionSampled("harvester_1")).toBe(false);
+    expect(sampleSpan({ name: "harvester_1" } as Creep, "k#part", () => 7)).toBe(7);
+    expect(globalCache().actionSampleLedger).toBeUndefined();
+    let tick = 1001;
+    while (!actionSampled("harvester_1")) Game.time = ++tick;
+    expect(sampleSpan({ name: "harvester_1" } as Creep, "k#part", () => 7)).toBe(7);
+    expect(globalCache().actionSampleLedger!["k#part"]?.c).toBe(1);
+  });
+});

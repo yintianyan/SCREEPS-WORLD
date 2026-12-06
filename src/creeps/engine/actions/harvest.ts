@@ -6,6 +6,7 @@ import { CONFIG } from "../../../config";
 import { moveToTarget, registerAnchor } from "../../movement";
 import { ACTION_RANGE_NEAR, countedIntent, runAction } from "./helpers";
 import { getSource } from "../../support/targeting";
+import { sampleSpan } from "./helpers";
 import {
   classifyLinkRole,
   computeControllerLinkTarget,
@@ -64,7 +65,10 @@ export function stationaryMine(): ActionCandidate<StationaryMineTarget> {
       // 健壮性（2026-08-01）：source link 只在有下游出口时可灌——storage link 存在（能量瞬移进
       // hub，hauler 排空）或 controller link 按需求驱动目标仍有需求（RCL<8 升级/RCL8 保级）。
       // 无出口时灌 link 只会积压 → container 满 → drop 衰减损失（rcl8-endgame 5000t 回归实证）。
-      const linkUsable = link !== undefined && linkHasOutlet(ac, link);
+      const probe = (part: string) => `harvest:stationary-mine#${part}`;
+      const linkUsable =
+        link !== undefined &&
+        sampleSpan(ac.creep, probe("link-outlet"), () => linkHasOutlet(ac, link));
       // 站位：默认站 container 之上（range 0 倒能）或 source 旁。特例——source link 与 container
       // 分居 source 两侧、站 container 够不到 link（range>1）时，改站「贴 source 且贴 link」格，
       // 同 tick 倒进 link，能量经 link 网络瞬移入库，免去远距离 hauler 往返（source#1 病灶）。
@@ -94,9 +98,11 @@ export function stationaryMine(): ActionCandidate<StationaryMineTarget> {
           countedIntent("repair", () => ac.creep.repair(container));
         } else if (
           source.energy > 0 &&
-          countedIntent("harvest", () => ac.creep.harvest(source)) === ERR_NOT_IN_RANGE
+          sampleSpan(ac.creep, probe("harvest-intent"), () =>
+            countedIntent("harvest", () => ac.creep.harvest(source)),
+          ) === ERR_NOT_IN_RANGE
         ) {
-          moveToTarget(ac.creep, standTarget);
+          sampleSpan(ac.creep, probe("move"), () => moveToTarget(ac.creep, standTarget));
         }
         return;
       }
@@ -127,22 +133,24 @@ export function stationaryMine(): ActionCandidate<StationaryMineTarget> {
           ? ERR_NOT_ENOUGH_RESOURCES
           : backpressured
             ? ERR_FULL
-            : countedIntent("harvest", () => ac.creep.harvest(source));
+            : sampleSpan(ac.creep, probe("harvest-intent"), () =>
+                countedIntent("harvest", () => ac.creep.harvest(source)),
+              );
       if (harvestResult === ERR_NOT_IN_RANGE) {
-        moveToTarget(ac.creep, standTarget);
+        sampleSpan(ac.creep, probe("move"), () => moveToTarget(ac.creep, standTarget));
         return;
       }
       // 已在采集范围。若选定了 link 站位而尚未站上去，同 tick 移动过去 ——
       // harvest 与 move 是独立 intent，重定位期间照常采集，零吞吐损失。
       if (linkStand && (ac.creep.pos.x !== linkStand.x || ac.creep.pos.y !== linkStand.y)) {
-        moveToTarget(ac.creep, linkStand);
+        sampleSpan(ac.creep, probe("move"), () => moveToTarget(ac.creep, linkStand));
       }
       // 不在 container 上且无 linkStand → 移动到 container 站桩位。
       // harvest 返回 OK 说明在 source range 1 内，但可能不在 container 上——
       // 如 source 旁有多格可站，creep 落在非 container 格上，能采但够不到 container
       // 倒能。move 与 harvest 是独立 intent，移动期间继续采集，零吞吐损失。
       else if (container && !ac.creep.pos.isEqualTo(container.pos)) {
-        moveToTarget(ac.creep, container.pos, 0);
+        sampleSpan(ac.creep, probe("move"), () => moveToTarget(ac.creep, container.pos, 0));
       }
       // 同 tick 倒能：link 优先，其次 container（均需 range<=1 且有空位）。
       // 批量倒能：每拍 transfer 约 0.19 CPU（本服 intent 单价），背包留出下一拍采集量
@@ -163,7 +171,9 @@ export function stationaryMine(): ActionCandidate<StationaryMineTarget> {
               ? container
               : undefined;
         if (sink) {
-          countedIntent("transfer", () => ac.creep.transfer(sink, RESOURCE_ENERGY));
+          sampleSpan(ac.creep, probe("transfer-intent"), () =>
+            countedIntent("transfer", () => ac.creep.transfer(sink, RESOURCE_ENERGY)),
+          );
         } else if (ac.creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) {
           // 采集空间耗尽且身边 sink 均满 → 原地 drop 保持在位继续采，
           // 掉落能量由 hauler 的 pickupDroppedEnergy 回收，绝不离岗去 fill/build/upgrade。

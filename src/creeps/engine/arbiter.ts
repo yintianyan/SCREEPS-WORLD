@@ -13,6 +13,7 @@
  */
 import { CONFIG } from "../../config";
 import { globalCache } from "../../kernel/global-cache";
+import { actionSampled, recordActionSample } from "../../kernel/safe-run";
 import type { ActionContext, ActionCandidate } from "./action-types";
 
 /** 参与评分的目标缓存键 — resolve 会写这些字段，批量评分时必须先存后还。
@@ -112,12 +113,23 @@ export function scoreCandidates(
   const tick = Game.time;
   const saved = saveSideEffects(ac.creep);
   const scoredList: ScoredCandidate[] = [];
+  // 抽样剖析：完整评分是按候选逐个 resolve，热点榜只看得到「utility」一个总数，
+  // 拆到候选才知道是哪一条车道贵。
+  const sampled = actionSampled(ac.creep.name);
+  const role = ac.creep.memory.role ?? "?";
   for (const candidate of candidates) {
     // 每个候选独立评估：先还原到决策前的缓存/预约状态，避免前一个候选写的目标缓存
     // 或 fill 预约改变后一个候选的 resolve 结果（它们共享 repairTargetId/targetId 与
     // 全房 fillReservations）。
     restoreSideEffects(ac.creep, saved);
+    const resolveStart = sampled ? Game.cpu.getUsed() : 0;
     const target = candidate.resolve(ac);
+    if (sampled) {
+      recordActionSample(
+        `${role}/${candidate.name}/score-resolve`,
+        Game.cpu.getUsed() - resolveStart,
+      );
+    }
     if (target === undefined) continue;
     const base = candidate.utility?.(ac, target) ?? 1;
     if (!(base > 0)) continue;
