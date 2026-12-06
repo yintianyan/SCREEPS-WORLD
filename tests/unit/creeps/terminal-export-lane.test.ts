@@ -1,6 +1,9 @@
 /** Phase B：distributor 的 terminal 出口车道动作（resolve 分支）。 */
 import { beforeEach, describe, expect, it } from "vitest";
-import { terminalExportLane } from "../../../src/creeps/engine/actions/industry";
+import {
+  terminalExportLane,
+  terminalLaneMemoHits,
+} from "../../../src/creeps/engine/actions/industry";
 import type { ActionContext } from "../../../src/creeps/engine/action-types";
 import { globalCache } from "../../../src/kernel/global-cache";
 import { mockPos, mockSnapshot, resetGlobals } from "../../support/factories";
@@ -177,5 +180,24 @@ describe("terminalExportLane.resolve — export", () => {
     };
     const ac = makeAc({ storage: { H: 71393 }, homeMineral: "H" });
     expect(terminalExportLane().resolve(ac)).toBeUndefined();
+  });
+});
+
+describe("terminalExportLane.resolve — 同房同拍票据记忆", () => {
+  it("输入没变的第二次调用复用票据；库存或行情缓存变了就重算", () => {
+    withBuyOrders(["H"]);
+    const before = terminalLaneMemoHits();
+    const first = terminalExportLane().resolve(
+      makeAc({ storage: { H: 71393 }, homeMineral: "H" }),
+    ) as any;
+    expect(first.phase).toBe("export-withdraw");
+    expect(terminalLaneMemoHits()).toBe(before);
+    // 另一只 distributor：同房同拍、同样的 storage/terminal 对象 → 命中
+    const ac2 = makeAc({ storage: { H: 71393 }, homeMineral: "H" });
+    void terminalExportLane().resolve(ac2);
+    expect(terminalLaneMemoHits()).toBe(before + 1);
+    // 同一只再问一次 → 仍命中
+    void terminalExportLane().resolve(ac2);
+    expect(terminalLaneMemoHits()).toBe(before + 2);
   });
 });

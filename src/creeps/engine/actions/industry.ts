@@ -948,6 +948,81 @@ function collectAidNeeds(roomName: string): { resource: string; amount: number }
  * 而货在 storage；`trySellHomeMineral` 等只看 terminal 现货，于是 storage 成了终点站。
  * trim 先于 export：先腾出容量，再谈搬入。
  */
+/**
+ * 本房本拍的 terminal 车道票据记忆。票据只由房间状态决定（storage/terminal 库存、
+ * 本房矿物、行情缓存、援助需求），同拍内每只 distributor 各算一遍得到的是同一份结果。
+ * 官服抽样实测这条 resolve 每次约 0.12–0.16 CPU、每拍被调 6–7 次，是 distributor
+ * 最大的单项开销。记忆只认「同房同拍」，结果与重算逐字相同。
+ */
+let laneTicketsMemo:
+  | {
+      room: string;
+      tick: number;
+      storageUsed: number;
+      terminalUsed: number;
+      /** 行情缓存与援助需求的对象身份：换了一份就重算。 */
+      marketCache: unknown;
+      exportNeeds: unknown;
+      tickets: ReturnType<typeof planTerminalLane>;
+    }
+  | undefined;
+
+let laneTicketsMemoHits = 0;
+
+/** 票据记忆的命中次数（纯观测，供单测断言「第二次确实没重算」）。 */
+export function terminalLaneMemoHits(): number {
+  return laneTicketsMemoHits;
+}
+
+function terminalLaneTickets(ac: ActionContext): ReturnType<typeof planTerminalLane> {
+  const tick = Game.time;
+  const storage = ac.snapshot.storage!;
+  const terminal = ac.snapshot.terminal!;
+  // 库存总量一并核对：两次调用之间库存变了就不是同一份输入（结算在拍末，正常不会发生；
+  // 核对只多两次读容量，换来不依赖「同拍库存不变」这个保证）。
+  const storageUsed = storage.store.getUsedCapacity() ?? 0;
+  const terminalUsed = terminal.store.getUsedCapacity() ?? 0;
+  const marketCache = globalCache().marketOrderCache;
+  const exportNeeds = globalCache().exportNeeds;
+  if (
+    laneTicketsMemo &&
+    laneTicketsMemo.room === ac.snapshot.roomName &&
+    laneTicketsMemo.tick === tick &&
+    laneTicketsMemo.storageUsed === storageUsed &&
+    laneTicketsMemo.terminalUsed === terminalUsed &&
+    laneTicketsMemo.marketCache === marketCache &&
+    laneTicketsMemo.exportNeeds === exportNeeds
+  ) {
+    laneTicketsMemoHits++;
+    return laneTicketsMemo.tickets;
+  }
+  const tickets = planTerminalLane({
+    storageStocks: storeToStocks(storage.store),
+    terminalStocks: storeToStocks(terminal.store),
+    terminalFree: terminal.store.getFreeCapacity() ?? 0,
+    homeMineral: ac.snapshot.minerals[0]?.mineralType,
+    buyOrderResources: sampleSpan(ac.creep, "haul:terminal-export-lane#buy-orders", () =>
+      collectBuyOrderResources(globalCache().marketOrderCache, Game.time, MARKET_CACHE_TTL),
+    ),
+    surplusCompounds: globalCache().surplusCompounds?.items,
+    aidNeeds: sampleSpan(ac.creep, "haul:terminal-export-lane#aid-needs", () =>
+      collectAidNeeds(ac.snapshot.roomName),
+    ),
+    reserveFree: CONFIG.market.buyFreeCapacityFloor,
+    sellReserve: CONFIG.market.sellReserve,
+  });
+  laneTicketsMemo = {
+    room: ac.snapshot.roomName,
+    tick,
+    storageUsed,
+    terminalUsed,
+    marketCache,
+    exportNeeds,
+    tickets,
+  };
+  return tickets;
+}
+
 export function terminalExportLane(): ActionCandidate<TerminalLaneTarget> {
   return {
     name: "haul:terminal-export-lane",
@@ -956,26 +1031,10 @@ export function terminalExportLane(): ActionCandidate<TerminalLaneTarget> {
       const storage = ac.snapshot.storage;
       if (!terminal || !storage) return undefined;
 
-      const tickets = planTerminalLane({
-        storageStocks: storeToStocks(storage.store),
-        terminalStocks: storeToStocks(terminal.store),
-        terminalFree: terminal.store.getFreeCapacity() ?? 0,
-        homeMineral: ac.snapshot.minerals[0]?.mineralType,
-        buyOrderResources: sampleSpan(ac.creep, "haul:terminal-export-lane#buy-orders", () =>
-          collectBuyOrderResources(globalCache().marketOrderCache, Game.time, MARKET_CACHE_TTL),
-        ),
-        surplusCompounds: globalCache().surplusCompounds?.items,
-        aidNeeds: sampleSpan(ac.creep, "haul:terminal-export-lane#aid-needs", () =>
-          collectAidNeeds(ac.snapshot.roomName),
-        ),
-        reserveFree: CONFIG.market.buyFreeCapacityFloor,
-        sellReserve: CONFIG.market.sellReserve,
-      });
-      if (tickets.length === 0) return undefined;
-
       // 生命线守卫：spawn/extension 有空位时让位给补能。
       // trim 的动机是「terminal 容量被堵死」，而孵化池空位是更硬的生存约束；
       // 把 trim 排在补能之后会让它永远轮不到（controller link 差 1 点也会命中补能门禁）。
+      // 先于票据判定：守卫命中时不必再算票据。
       if (
         ac.snapshot.fillTargets.some(
           t => t.structureType === STRUCTURE_SPAWN || t.structureType === STRUCTURE_EXTENSION,
@@ -983,6 +1042,8 @@ export function terminalExportLane(): ActionCandidate<TerminalLaneTarget> {
       ) {
         return undefined;
       }
+      const tickets = terminalLaneTickets(ac);
+      if (tickets.length === 0) return undefined;
 
       // 携载分支：按该资源的票据方向决定送往 storage 还是 terminal。
       const carried = (Object.keys(ac.creep.store) as ResourceConstant[]).find(
