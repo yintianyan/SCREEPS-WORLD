@@ -1011,6 +1011,13 @@ export function trySpawn(
         `spawn/${snapshot.roomName}: spawnCreep returned ${result} for ${req.key} (retry ${req.retries})`,
       );
     }
+    // 换下一个空闲 spawn：这类错误（如 -14 RCL 不足 = 该 spawn 被引擎置 off、
+    // -1 非属主）是 spawn 属性问题，重试同一个 spawn 必然复现；不换号会让
+    // 后续请求也全部撞死在它上面，直到各自烧完重试额度被隔离（W5N8 人口
+    // 崩塌的成因之一：spawn1 off、spawn2/3 健康却永远轮不上）。
+    // 换号后重试计数照旧累计：真正的请求级坏请求（如 -10 非法 body）会在
+    // 各 spawn 上快速烧穿隔离名单，语义不变。
+    spawnIdx++;
   }
 }
 
