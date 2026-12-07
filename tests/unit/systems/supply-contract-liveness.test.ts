@@ -84,8 +84,6 @@ function contractSnapshot(
     updatedAt: createdAt,
     activatedAt: createdAt,
     terminatedAt: undefined,
-    lastInjectionTick: undefined,
-    consecutiveShortfall: 0,
     degradedRateMultiplier: 0.5,
     sourceRole: undefined,
     targetRole: undefined,

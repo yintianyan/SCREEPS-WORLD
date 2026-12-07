@@ -14,7 +14,7 @@ import {
 
 /**
  * 线上事实（11:4x 实测）：`Memory.kernel.supplyContracts` 里有一条
- * `contract:W37S58:W38S56:energy`，`ca=83316316`、`ua=83316316`、`td=0`、连 `li`(lastInjectionTick) 都没有 ——
+ * `contract:W37S58:W38S56:energy`，`ca=83316316`、`ua=83316316`、`td=0` ——
  * 存活 16,300 拍，一次都没被注入、一单位都没交付。
  *
  * 根因是**一张表两种形状**：写方 specialization-planner 存的是 `serializeContract` 的瘦快照（缩写键
@@ -34,7 +34,6 @@ const snapshot: ContractMemorySnapshot = {
   ca: 83316316,
   ua: 83316316,
   ac: 83316316,
-  cs: 0,
   dm: 50,
   rs: "network-surplus-deficit-pair",
 } as unknown as ContractMemorySnapshot;
@@ -101,7 +100,6 @@ describe("合同账事务 — 畸形条目在边界丢弃", () => {
     ca: 1,
     ua: 2,
     td: 0,
-    cs: 0,
     dm: 50,
     rs: "x",
   };
@@ -125,7 +123,7 @@ describe("合同账事务 — 畸形条目在边界丢弃", () => {
     expect(tx.malformed).toBe(5);
   });
 
-  it("可选列缺省合法（旧快照没有 lm/ac/tm/li/sr/tr2）", () => {
+  it("可选列缺省合法（旧快照没有 lm/ac/tm/sr/tr2）", () => {
     const old = {
       i: "c2",
       s: "W1N1",
@@ -138,7 +136,6 @@ describe("合同账事务 — 畸形条目在边界丢弃", () => {
       ca: 1,
       ua: 1,
       td: 0,
-      cs: 0,
       dm: 100,
       rs: "",
     };

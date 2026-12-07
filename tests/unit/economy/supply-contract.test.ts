@@ -36,8 +36,6 @@ function makeContract(over?: Partial<SupplyContract>): SupplyContract {
     updatedAt: 1000,
     activatedAt: 1000,
     terminatedAt: undefined,
-    lastInjectionTick: undefined,
-    consecutiveShortfall: 0,
     degradedRateMultiplier: 0.5,
     sourceRole: "core",
     targetRole: "production",
@@ -229,7 +227,6 @@ describe("supply-contract.ts", () => {
       const original = makeContract({
         status: "degraded",
         targetRate: 7.5,
-        consecutiveShortfall: 3,
         activatedAt: 2000,
       });
       const restored = deserializeContract(serializeContract(original));

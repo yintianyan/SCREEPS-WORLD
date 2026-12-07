@@ -111,13 +111,6 @@ export interface SupplyContract {
   terminatedAt: number | undefined;
 
   // ── 运行时追踪（每周期更新）──
-  /** 最近一次注入节点的 tick。 */
-  lastInjectionTick: number | undefined;
-  /**
-   * 连续未满足周期数。
-   * Producer 连续 N 周期无法满足 targetRate → 考虑降级或暂停。
-   */
-  consecutiveShortfall: number;
   /**
    * 降级速率乘数（DEGRADED 状态下 targetRate × 此值）。
    * 默认 0.5（降级时只供应一半目标速率）。
@@ -195,8 +188,6 @@ export function createSupplyContract(
     updatedAt: tick,
     activatedAt: undefined,
     terminatedAt: undefined,
-    lastInjectionTick: undefined,
-    consecutiveShortfall: 0,
     degradedRateMultiplier: 0.5,
     sourceRole,
     targetRole,
@@ -426,7 +417,7 @@ function isWellFormedContractSnapshot(v: unknown): v is ContractMemorySnapshot {
   const str = (k: string): boolean => typeof o[k] === "string" && (o[k] as string).length > 0;
   const num = (k: string): boolean => typeof o[k] === "number" && Number.isFinite(o[k]);
   if (!["i", "s", "t", "r", "st"].every(str)) return false;
-  return ["tr", "mr", "p", "ca", "ua", "cs", "dm"].every(num) && typeof o.rs === "string";
+  return ["tr", "mr", "p", "ca", "ua", "dm"].every(num) && typeof o.rs === "string";
 }
 
 /**
@@ -484,10 +475,6 @@ export interface ContractMemorySnapshot {
   ac: number | undefined;
   /** terminatedAt。 */
   tm: number | undefined;
-  /** lastInjectionTick。 */
-  li: number | undefined;
-  /** consecutiveShortfall。 */
-  cs: number;
   /** degradedRateMultiplier ×100。 */
   dm: number;
   /** sourceRole code（可选）。 */
@@ -538,8 +525,6 @@ export function serializeContract(c: SupplyContract): ContractMemorySnapshot {
     ...(c.lastMatchedAt !== undefined ? { lm: c.lastMatchedAt } : {}),
     ac: c.activatedAt,
     tm: c.terminatedAt,
-    li: c.lastInjectionTick,
-    cs: c.consecutiveShortfall,
     dm: Math.round(c.degradedRateMultiplier * 100),
     sr: roleCode(c.sourceRole),
     tr2: roleCode(c.targetRole),
@@ -559,7 +544,7 @@ export function serializeContract(c: SupplyContract): ContractMemorySnapshot {
  * 在「sponsor 盈余 + 目标赤字」时签发的 —— 目标常常是**还没有 storage 的幼房**（storage 要 RCL4）。
  * 读方 logistics-planner 过去把瘦快照直接 cast 成领域对象，`status` 读出 undefined ⇒ 所有合同
  * 一律不进规划 ⇒ 这个问题被掩盖着。反序列化修好后若不补这道闸，就会周期性生成"投递到不存在的
- * storage"的请求：carrier 白跑、`consecutiveShortfall` 空转增长，把一条刚接活的路径又耗成降级。
+ * storage"的请求：carrier 白跑、合同活跃计数空转，把一条刚接活的路径又耗成降级。
  *
  * 纯函数：`hasStorage` 由调用方（系统层）提供，域层不碰 Game。
  */
@@ -618,8 +603,6 @@ export function deserializeContract(s: ContractMemorySnapshot): SupplyContract {
     lastMatchedAt: s.lm,
     activatedAt: s.ac,
     terminatedAt: s.tm,
-    lastInjectionTick: s.li,
-    consecutiveShortfall: s.cs,
     degradedRateMultiplier: s.dm / 100,
     sourceRole: codeToRole(s.sr),
     targetRole: codeToRole(s.tr2),

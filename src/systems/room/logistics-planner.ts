@@ -256,7 +256,7 @@ function collectContracts(): SupplyContract[] {
   // 第二道 filter 是新接活路径的安全闸：派生请求的 endpoint 两端都写死 type:"storage"，
   // 而合同常在目标还是幼房（storage 要 RCL4）时签发。今天唯一那条合同的 target 正是 W38S56（RCL3，
   // 无 storage）⇒ 反序列化修好后它**仍然不发单**，等幼房到 RCL4 才真正生效 —— 这道闸保证"接对"
-  // 而不是"提前生成永远投递不到的请求"（那会让 carrier 白跑、consecutiveShortfall 空转，把刚接活的路径又耗成降级）。
+  // 而不是"提前生成永远投递不到的请求"（那会让 carrier 白跑、把刚接活的路径又耗成降级）。
   return snapshots
     .map(deserializeContract)
     .filter(c => contractEndpointsHaveStorage(c, room => Game.rooms[room]?.storage !== undefined));
