@@ -198,7 +198,9 @@ describe("Room Registry", () => {
 
 describe("Operation Failure 完整链路", () => {
   it("重试上限 → 失败 → 归档删除", () => {
-    const ops = [createOperation("W1N1", "W2N1", "energy", 1000, 1, TICK + 2000, TICK, 2)];
+    const ops = [
+      createOperation("W1N1", "W2N1", "energy", 1000, 1, TICK + 2000, TICK, undefined, 2),
+    ];
 
     // 模拟失败链路
     // blocked → retry → blocked → retry → blocked → maxRetries → failed

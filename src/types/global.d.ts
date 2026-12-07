@@ -715,6 +715,36 @@ declare global {
        * 它们的动作按构造全部走跳过分支。⇒ 本表回答"帝国级故障到底产出过几次可执行动作"。
        * 零消费者做决策（纯观测）；键集合有限 ⇒ Memory 体积有界；`lastReason` 截 120 字符。 */
       recoveryRejections?: Record<string, { count: number; lastAt: number; lastReason: string }>;
+      /** 物流规划层能力拒绝的累计计数（key = 资源类型，只增不减、跨部署存活）。
+       * BIZ-1 运输能力闸产物：planner 对非能量资源显式拒绝并产出 TransportPlan.unsupported
+       * （纯 DTO），系统层 logistics-planner 遍历后经 kernel.recordLogisticsRejection 落账。
+       * 为什么单独存：没有持久表，"帝国一直在产生不可执行的非能量需求"只存在于当拍 heap，
+       * global reset 后消失，无法回答"哪种资源被反复拒绝、要不要开 terminal/market 路线"。
+       * 零消费者做决策（纯观测）；资源类型是有限集合 ⇒ Memory 体积有界；lastReason 截 120 字符。 */
+      logisticsRejections?: Record<string, { count: number; lastAt: number; lastReason: string }>;
+      /** Operation 交付归属的 orphan/legacy 累计计数（阶段 D / BIZ-3，只增不减、跨部署存活）。
+       * 为什么单独存：会计条目住 heap（logisticsAccounting，global reset 归零），
+       * "交付无法按 demandId 义务归属"（orphan = op.demandId 对应条目缺失；
+       * legacy = 阶段 D 部署前存量 op 无 demandId）的规模与持续性无法从 heap 回答。
+       * 由 logistics-planner.syncAccountingFromOperations 经 kernel.recordOperationAccounting
+       * 落账；口径 = 每次同步周期（~100t）遇到一条即 +1（op 存续期间重复计入，
+       * 数字 = 频次×规模，非去重事件数）。零消费者做决策（纯观测）。 */
+      operationAccounting?: { orphanDeliveries: number; legacyOperations: number; lastAt: number };
+      /** 战略输入超龄的累计计数（阶段 F / BIZ-6，只增不减、跨部署存活）。
+       * expansion-planner 检测到 empire-economy 的 Planner Input 快照年龄超过
+       * PLANNER_INPUT_MAX_AGE_TICKS 时跳过全量管线并经 kernel.recordStrategicInputStale
+       * 落账；`lastAge` = 触发当拍的输入年龄（tick 差）。为什么单独存：超龄降级是
+       * 静默行为，没有这张表，"扩张仪表盘连拍不更新候选/计划"只能靠推理归因。
+       * 零消费者做决策（纯观测）。 */
+      strategicInputStale?: { count: number; lastAt: number; lastAge: number };
+      /** war 姿态停滞的累计计数（阶段 G / BIZ-9，只增不减、跨部署存活）。
+       * legacy fallback 退役后 warPlan 唯一写者是 war-planning-system；war 姿态下
+       * 无 warPlan 且同 tick 无新鲜 warPlanCache（规划系统缺席 / 漏斗关闭 / no sponsor）
+       * 时由 war-planner 经 kernel.recordWarStall 落账。为什么单独存：这是
+       * 「宣战了却永远等不来计划」的唯一可见性通道 —— war-planner 只读不写，
+       * 停滞在别的读数里不显形。按 tick 节流（同 tick 只记一次）。
+       * 零消费者做决策（纯观测）。 */
+      warStall?: { count: number; lastAt: number };
     };
     /** P3 长期冻结跟踪。
      * 当 P3 旁路因 bucket < conserve 最低值不生效时，记录冻结开始的 tick。
@@ -953,9 +983,9 @@ declare global {
       spawnedKeys?: Record<string, boolean>;
       /**
        * 运行时编队需求（遵循运行时字段先例，无 schema 版本变更）。
-       * 由 war-planning-system 写入、war-planner 消费。存在时 war-planner 使用
-       * war-planning 能力推导的编队替代旧 decideSquadSize/decideHealerCount；不存在时
-       * 退回旧路径（兼容性）。
+       * 由 war-planning-system 写入（唯一写者，BIZ-9）、war-planner 消费。存在时
+       * war-planner 使用 war-planning 能力推导的编队；不存在时（部署前存量计划）
+       * attacker 用 plan.squadSize、healer 用 decideHealerCount 现算。
        */
       a5ForceReq?: {
         attacker: number;
@@ -967,7 +997,8 @@ declare global {
     };
     /**
      * 战争失败目标黑名单（v27+，war-planner 写入）：核验结论 failure/unknown 的
-     * 目标冷却期内不被 selectWarTarget 重选；到期由 war-planner 清理。
+     * 目标冷却期内不会被再次授权进攻（war-planning-system 授权链与存续期复核都会跳过）；
+     * 到期由 war-planner 清理。
      */
     /**
      * Squad 级战术状态（唯一写者：systems/military/squad-state.commitSquadState）。
@@ -1300,6 +1331,19 @@ declare global {
        *  两者不同时刻——没有这一列时 `G0(v=false)` 既可能是几十拍前的真值、也可能是几千拍前的旧账
        *  （现场就是一发里两者相差 2,251 拍）。 */
       readinessTick?: number;
+      /** 本轮落盘时 Planner Input 快照的年龄（tick 差 = tick − readinessTick）。
+       * BIZ-6：与 PLANNER_INPUT_MAX_AGE_TICKS 对照即可判读"输入是否新鲜"，
+       * 不用再心算两个时间戳的差。 */
+      plannerInputAge?: number;
+      /** 敌对压力证据（BIZ-5）：strategicPosition=1 的归因——谁、凭哪条信号、多可信、
+       * 是否降级。缺键 = 本轮未观测到邻近敌对（无信号 ≠ 信号为零）。 */
+      adversaryEvidence?: {
+        username: string;
+        signal: string;
+        observedAt: number;
+        confidence: string;
+        degraded?: string;
+      };
     };
     /**
      * 远矿经济 Dashboard 快照（remote-mining-manager 每趟聚合一次）—

@@ -60,6 +60,19 @@ export interface RecoveryAction {
   description: string;
   /** 建议的恢复动作详情。 */
   recommendation: string;
+  /**
+   * 语义化根因标识（如 "spawn-starvation"、"ATTRITION"）—— 幂等键的第 4 段。
+   *
+   * 硬约束：**禁止含 tick / 随机量**（如 failureId 的 `failure:<dim>:<tick>` 形状）。
+   * 键的身份判据必须跨周期稳定：同根因重放 → 同键幂等（不重复提交）；
+   * 不同根因同 type/room → 不同键互不遮蔽（第 2 个根因的恢复不再被第 1 个挡住）；
+   * 根因变化 → 新键新周期（旧记录由追踪表 retention 自然衰减）。
+   * 用 failureId 当 rootCause 会把每次重采样都判成"新根因"，幂等性直接失效。
+   *
+   * 可选：生产者没有稳定语义字段（如 FailureNode 无 cause/kind 类字段）时可不填，
+   * 幂等键退化为旧三段格式（向后兼容）。
+   */
+  rootCause?: string;
 }
 
 // ─── Cooldown 追踪 ────────────────────────────────────────

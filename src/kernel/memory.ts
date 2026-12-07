@@ -272,3 +272,106 @@ export function recordRecoveryRejection(
   entry.lastReason = reason.slice(0, 120);
   table[key] = entry;
 }
+
+/**
+ * 物流规划层能力拒绝的持久留痕（BIZ-1 运输能力闸，阶段 B 引入）。
+ *
+ * 为什么单独存：规划层（domain/logistics/planner）对非能量资源显式拒绝后只产出
+ * TransportPlan.unsupported（纯 DTO，domain 纯度红线禁止它触碰 Memory）；没有这张
+ * 持久表，"帝国一直在产生不可执行的需求"只存在于当拍 heap 里，global reset 后消失，
+ * 无法回答"哪种资源在被反复拒绝、总量多大、要不要开 terminal/market 路线"。
+ *
+ * 写入者唯一：systems/room/logistics-planner 在 planLogistics 返回后遍历
+ * plan.unsupported 逐条调用（系统层才碰 Memory，domain 不落盘）。
+ *
+ * key = resource（资源类型是有限集合 ⇒ Memory 有界；当前闸下实际只会有非能量资源）。
+ * 零判定影响 —— 没有消费者读它做决策，纯观测。结构刻意与 recoveryRejections 同形，
+ * 便于共用同一套采集/展示习惯。reason 截 120 字符防长串。
+ */
+export function recordLogisticsRejection(
+  resource: ResourceConstant,
+  reason: string,
+  tick: number,
+): void {
+  const stats = Memory.kernel?.stats;
+  if (!stats) return;
+  const table = (stats.logisticsRejections ??= {});
+  const entry = table[resource] ?? { count: 0, lastAt: 0, lastReason: "" };
+  entry.count += 1;
+  entry.lastAt = tick;
+  entry.lastReason = reason.slice(0, 120);
+  table[resource] = entry;
+}
+
+/**
+ * Operation 交付归属的 orphan/legacy 观测留痕（阶段 D / BIZ-3）。
+ *
+ * 为什么单独存：会计条目住 heap（logisticsAccounting，global reset 归零），而
+ * "交付无法按义务归属"的规模与持续性只能靠跨部署存活的结构回答 ——
+ * orphanDeliveries 长期增长说明 Plan 与 Operation 的义务键出现系统性错位；
+ * legacyOperations 长期不归零说明部署前存量 Operation 尚未消化。
+ *
+ * 写入者唯一：systems/room/logistics-planner.syncAccountingFromOperations 在每次
+ * 会计同步（~100t）结束时调用。计数口径 = 每次同步遇到一条即 +1（同一 op 存续
+ * 期间重复计入，数字 = 频次×规模，非去重事件数）。零判定影响 —— 纯观测。
+ */
+export function recordOperationAccounting(
+  orphanDeliveries: number,
+  legacyOperations: number,
+  tick: number,
+): void {
+  const stats = Memory.kernel?.stats;
+  if (!stats) return;
+  const entry = (stats.operationAccounting ??= {
+    orphanDeliveries: 0,
+    legacyOperations: 0,
+    lastAt: 0,
+  });
+  entry.orphanDeliveries += orphanDeliveries;
+  entry.legacyOperations += legacyOperations;
+  entry.lastAt = tick;
+}
+
+/**
+ * 战略输入超龄的持久留痕（阶段 F / BIZ-6）。
+ *
+ * 为什么单独存：expansion-planner 检测到 empire-economy 的 Planner Input 快照
+ * 超过 PLANNER_INPUT_MAX_AGE_TICKS 时会跳过全量管线（只落 dashboard）——这是一个
+ * 静默的降级行为，没有这张表的话"扩张仪表盘为什么连着几千拍不更新候选/计划"
+ * 只能靠推理猜，而超龄的常见根因（empire-economy 连续被 CPU 档位跳过、safe-run
+ * 吞掉了构建段）在别的读数里各有各的形状，唯独不指向这里。
+ *
+ * 写入者唯一：expansion-planner 的超龄分支（每 interval 至多一次）。lastAge 记录
+ * 触发当拍的输入年龄（tick 差），回答"超到什么程度"；count 跨部署累计。
+ * 零判定影响 —— 没有消费者读它做决策，纯观测。
+ */
+export function recordStrategicInputStale(tick: number, age: number): void {
+  const stats = Memory.kernel?.stats;
+  if (!stats) return;
+  const entry = (stats.strategicInputStale ??= { count: 0, lastAt: 0, lastAge: 0 });
+  entry.count += 1;
+  entry.lastAt = tick;
+  entry.lastAge = age;
+}
+
+/**
+ * war 姿态停滞的持久留痕（阶段 G / BIZ-9）。
+ *
+ * 为什么单独存：legacy fallback（war-planner 兜底选目标）退役后，warPlan 的唯一
+ * 写者是 war-planning-system.writeCompatibleWarPlan —— 规划系统异常跳过 / 漏斗关闭 /
+ * no sponsor 时，war 姿态下「宣了战却永远等不来计划」从「兜底路径还能动」变成
+ * **完全静默**：war-planner 只读消费、不写不报，编队永远不会建立。本表是这种
+ * 停滞的唯一可见性通道。
+ *
+ * 写入者唯一：war-planner 在「posture=war 且无 warPlan 且同 tick 无新鲜
+ * warPlanCache」时调用。按 tick 节流（同 tick 只记一次），count 跨部署累计。
+ * 零判定影响 —— 没有消费者读它做决策，纯观测。
+ */
+export function recordWarStall(tick: number): void {
+  const stats = Memory.kernel?.stats;
+  if (!stats) return;
+  if (stats.warStall?.lastAt === tick) return;
+  const entry = (stats.warStall ??= { count: 0, lastAt: 0 });
+  entry.count += 1;
+  entry.lastAt = tick;
+}

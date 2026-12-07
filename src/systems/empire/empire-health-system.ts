@@ -21,12 +21,22 @@ import {
   analyzeImpact,
   type FailureNode,
 } from "../../domain/strategy/failure-propagation";
-import { prioritizeRecovery, type CooldownTable } from "../../domain/strategy/recovery-priority";
+import {
+  prioritizeRecovery,
+  GLOBAL_ROOM,
+  type CooldownTable,
+} from "../../domain/strategy/recovery-priority";
 // filterRequiresRoomActions（房间能力门，纯函数）：无房需房动作在规划层拦截，切断
 // executor 拒签死循环（私服实证 energy_redirect 3396 次）。拦截的观测写入
 // （structural_no_room）在系统层经 kernel/memory.recordRecoveryRejection 完成 ——
 // domain 纯度红线禁止 domain 层触碰 Memory。
-import { filterRequiresRoomActions } from "../../domain/strategy/recovery-lifecycle";
+// reconcileStructuralNoRoomStreak：连续 N 周期无法归因 → 显式 escalation（阶段 E，BIZ-4）；
+// upsertEscalation：复用既有 escalation 清单/事件环路径。
+import {
+  filterRequiresRoomActions,
+  reconcileStructuralNoRoomStreak,
+  upsertEscalation,
+} from "../../domain/strategy/recovery-lifecycle";
 import { recordRecoveryRejection } from "../../kernel/memory";
 import { E5_STALE_TICKS } from "../../kernel/expectations";
 import {
@@ -128,6 +138,36 @@ export const empireHealthSystem: System = {
         "structural_no_room",
         `no room dimension: ${blocked.targetFailureId}`,
         tick,
+      );
+    }
+    // 阶段 E（E.2）：拦截本身是"等待更多证据"，但若证据源永远不产出房间（归因判据
+    // 持续不满足），等待不能是无限静默 —— streak 达阈值时经既有 escalation 路径
+    // （Memory.kernel.escalations 清单 + RecoveryEscalation 事件环）显形为
+    // "等待更多证据或人工介入"，落实恢复设计"不得静默丢弃"约束的可见化。
+    const structuralStreak = reconcileStructuralNoRoomStreak(g.structuralNoRoomStreak, gate);
+    g.structuralNoRoomStreak = structuralStreak.streaks;
+    for (const fired of structuralStreak.fired) {
+      if (!Memory.kernel) Memory.kernel = {};
+      const esc = upsertEscalation(Memory.kernel.escalations, {
+        room: GLOBAL_ROOM,
+        domain: fired.domain,
+        actionType: fired.actionType,
+        tick,
+        attempts: fired.streak,
+        terminal: false,
+      });
+      Memory.kernel.escalations = esc.list;
+      if (esc.shouldEmit) {
+        recordTyped(EventKind.RecoveryEscalation, GLOBAL_ROOM, {
+          attempts: fired.streak,
+          terminal: 0,
+          repeats: esc.repeats,
+        });
+      }
+      log.info(
+        "empire-health-system",
+        `empire-health: STRUCTURAL_NO_ROOM escalation ${fired.key} — ` +
+          `连续 ${fired.streak} 周期无法归因的需房恢复需求，等待更多证据或人工介入`,
       );
     }
     const recoveryActions = gate.kept;

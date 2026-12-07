@@ -27,6 +27,7 @@ import {
   type TransportAccounting,
 } from "../../domain/logistics/transport-accounting";
 import { log } from "../../kernel/log";
+import { recordLogisticsRejection, recordOperationAccounting } from "../../kernel/memory";
 
 /** 获取本 tick 的共享快照总线。未初始化时回退到全量遍历。 */
 function getCreepRefs(): CreepRef[] {
@@ -70,9 +71,12 @@ function getCreepRefs(): CreepRef[] {
 const routeCache = new RouteCache();
 
 // 修复：跨 tick Transport Accounting 追踪（heap，跨 tick 持久）。
-// key = requestId, value = TransportAccounting。
-// 每 100t 由 logistics-planner 从 Operation 状态同步 delivered/lost。
-const accountingByRequestId = new Map<string, TransportAccounting>();
+// 阶段 D（BIZ-3）：key = demandId（交付义务稳定身份），不再按 requestId ——
+// requestId 每规划周期重生成，旧周期条目会与新周期请求互相污染。
+// value = TransportAccounting。每 ~100t 由 syncAccountingFromOperations 从
+// Operation 状态按 max-delta 调和 delivered/lost；heap 重启归零后按 Operation
+// 累计量幂等重放。
+const accountingByDemandId = new Map<string, TransportAccounting>();
 
 // ─── 规划入口 ─────────────────────────────────────────────
 
@@ -99,6 +103,7 @@ export function runLogisticsPlanning(ctx: TickContext): void {
   // 1b. 战争物流需求注入：从 globalCache.warLogisticsDemand 提取
   //   WarPlan 产出的 energy/boost/transport/replacement 需求，
   //   适配为 DemandNode 注入物流规划，使战争物资进入物流网络。
+  //   source="war" + sourceRef=作战目标房（当前活跃 WarPlan 的标识），供聚合与追溯。
   const warLogi = globalCache().warLogisticsDemand;
   if (warLogi && warLogi.tick >= ctx.tick - 100) {
     // 能量需求（孵化 + 运输）— 战争物资优先级 high
@@ -106,6 +111,8 @@ export function runLogisticsPlanning(ctx: TickContext): void {
       deficits.push({
         room: warLogi.sponsor,
         resource: "energy" as const,
+        source: "war" as const,
+        sourceRef: warLogi.targetRoom,
         requested: warLogi.energy,
         priority: 1 as OperationPriority,
         deadline: ctx.tick + 2000,
@@ -120,14 +127,16 @@ export function runLogisticsPlanning(ctx: TickContext): void {
 
   // 1b. 战术补给需求注入：从 globalCache.tacticalSupplyDemands 提取
   //   Tactical Runtime 产出的 energy 补给需求，
-  //   适配为 DemandNode 注入物流规划，使战术物资进入物流网络。
+  //   适配为 DemandNode 注入物流规划，使战术物资进入物流网络
+  //   （目标是 sponsor 储备 —— deliveryRoom 即 sponsor 房，非前线交付，前线消耗由编队自行完成）。
+  //   source="tactical" + sourceRef=squadId，供聚合与追溯。
   const tacG = globalCache() as ReturnType<typeof globalCache> & {
     tacticalSupplyDemands?: Array<{
       squadId: string;
       operationId: string;
       resource: string;
       amount: number;
-      targetRoom: string;
+      deliveryRoom: string;
       priority: 0 | 1 | 2 | 3;
       tick: number;
       reason: string;
@@ -138,8 +147,10 @@ export function runLogisticsPlanning(ctx: TickContext): void {
     for (const td of tacSupplies) {
       if (td.amount <= 0) continue;
       deficits.push({
-        room: td.targetRoom,
+        room: td.deliveryRoom,
         resource: td.resource as "energy",
+        source: "tactical" as const,
+        sourceRef: td.squadId,
         requested: td.amount,
         priority: td.priority as OperationPriority,
         deadline: ctx.tick + 2000,
@@ -177,13 +188,18 @@ export function runLogisticsPlanning(ctx: TickContext): void {
 
   const plan = planLogistics(plannerInput);
 
+  // ── 2a. 能力闸拒绝计数（BIZ-1）──
+  // unsupported 是 planner 的纯 DTO 产物（domain 不触碰 Memory）；这里由系统层
+  // 遍历落账到 Memory.kernel.stats.logisticsRejections，使"帝国一直在产生不可执行的
+  // 非能量需求"跨部署可见。零判定影响，纯观测。
+  for (const item of plan.unsupported ?? []) {
+    recordLogisticsRejection(item.resource, `${item.origin}: ${item.reason}`, ctx.tick);
+  }
+
   // ── 3. 收集 Accounting ──
-  // 修复：跨 tick Accounting 追踪。
-  // 旧问题：collectAccounting 只从 Plan requests 创建初始 Accounting（delivered/lost=0），
-  //   无跨 tick 累积 → Logistics Health 基于空数据 → deliveryRate/lossRate 不可信。
-  // 修复：
-  //   1. 为 Plan 中的新 requests 创建初始 Accounting
-  //   2. 从 Memory 中的 Operation 状态同步 delivered/lost
+  // 跨 tick Accounting 追踪（阶段 D / BIZ-3 义务视角）：
+  //   1. 为 Plan 中的新义务创建 Accounting（键 = demandId，已在册义务只刷新 lastRequestId）
+  //   2. 从 Memory 中的 Operation 状态按 demandId 精确调和 delivered/lost
   //   3. 写入 globalCache 供其他系统消费
   const accounting = collectAccountingWithTracking(plan, ctx.tick);
   const accountingSummary = summarizeAccounting(accounting);
@@ -393,73 +409,115 @@ function collectThreats(snapshots: readonly RoomSnapshot[]): Map<string, number>
 }
 
 /**
- * 修复：跨 tick Accounting 追踪。
+ * 跨 tick Accounting 追踪（阶段 D / BIZ-3：义务视角）。
 
  * 逻辑：
- *   1. 为 Plan 中的新 requests 创建初始 Accounting（如果 requestId 不在缓存中）
- *   2. 从 Memory 中的 Operation 状态同步 delivered/lost
+ *   1. 为 Plan 中的新义务创建 Accounting（键 = demandId）；已在册义务只刷新
+ *      lastRequestId（显示用途）—— 会计数字不随请求重生而重置
+ *   2. 从 Memory 中的 Operation 状态按 demandId 精确调和 delivered/lost
  *   3. 清理已完成的 Accounting 条目（防止无限增长）
- *   4. 返回当前所有活跃 Accounting 条目
+ *   4. 返回当前 Plan 覆盖的义务条目（同一 demandId 的多个请求视图去重后只返回一条，
+ *      避免健康度分母按视图重复计数）
  */
 function collectAccountingWithTracking(plan: TransportPlan, tick: number): TransportAccounting[] {
-  // 1. 为新 requests 创建初始 Accounting
+  // 本周期在册义务集合：cleanup 用它判定"不再活跃"，避免读 globalCache 里
+  // 上一轮写入的 logisticsPlan（滞后一轮会让"本轮刚把 remaining 清零"的条目被误删）。
+  const currentDemandIds = new Set(plan.requests.map(r => r.demandId));
+
+  // 1. 为新义务创建初始 Accounting / 已在册义务刷新 lastRequestId
   for (const req of plan.requests) {
-    if (!accountingByRequestId.has(req.requestId)) {
-      accountingByRequestId.set(req.requestId, createAccounting(req.requestId, req.amount, tick));
+    const existing = accountingByDemandId.get(req.demandId);
+    if (!existing) {
+      accountingByDemandId.set(
+        req.demandId,
+        createAccounting(req.demandId, req.amount, req.requestId, tick),
+      );
+    } else {
+      accountingByDemandId.set(req.demandId, { ...existing, lastRequestId: req.requestId });
     }
   }
 
-  // 2. 从 Operation 状态同步 delivered/lost
+  // 2. 从 Operation 状态调和 delivered/lost（按 demandId 精确归属）
   syncAccountingFromOperations(tick);
 
-  // 3. 清理已完成的条目（delivered + lost >= requested 且超过 500 tick）
-  cleanupCompletedAccounting(tick);
+  // 3. 清理已完成的条目（delivered + lost >= requested 且不在本周期 Plan 中）
+  cleanupCompletedAccounting(currentDemandIds);
 
-  // 4. 返回 Plan 中 requests 对应的 Accounting
-  return plan.requests.map(r => accountingByRequestId.get(r.requestId)!).filter(Boolean);
+  // 4. 返回 Plan 覆盖的义务条目（按 demandId 去重）
+  const seen = new Set<string>();
+  const entries: TransportAccounting[] = [];
+  for (const req of plan.requests) {
+    if (seen.has(req.demandId)) continue;
+    seen.add(req.demandId);
+    const acc = accountingByDemandId.get(req.demandId);
+    if (acc) entries.push(acc);
+  }
+  return entries;
 }
 
 /**
- * 从 Memory 中的 Operation 状态同步 delivered/lost 到 Accounting。
-
- * Operation 的 deliveredAmount / requestedAmount 对应 Accounting 的 delivered / requested。
- * Operation 失败（status=failed）→ lost = requestedAmount - deliveredAmount。
+ * 从 Memory 中的 Operation 状态调和 delivered/lost 到 Accounting
+ * （阶段 D / BIZ-3：按 demandId 精确归属，替代旧三元组匹配）。
+ *
+ * 绑定语义（义务视角）：
+ *   - op.demandId 存在 → 精确取该键条目应用增量；条目缺失 ⇒ 该交付义务当前不在册
+ *     （不在本周期 Plan 内 / heap 重启后未重建）→ 计 orphanDeliveries 并跳过，
+ *     不凭空建账；
+ *   - op.demandId 缺失（阶段 D 部署前的存量 Operation）→ 计 legacyOperations 并
+ *     跳过 —— 不按 (source, target, resource) 三元组猜绑（方案 D.4：无法归属
+ *     进入 orphan/legacy 指标，不猜绑到新需求）。
+ *
+ * delta 语义（单向 max-delta，累计计数器调和）：
+ *   op.deliveredAmount 是该 Operation 的累计交付计数器，条目 delivered 同为累计
+ *   计数；每同步周期取 max(0, op累计 - 账面累计) 应用一次 —— 每笔增量只入账一次。
+ *   heap 重启归零后按 Operation 累计量重建 = 幂等重放（方案 H：迁移只允许幂等重跑）。
+ *   多个 Operation 共享同一义务键时各按自身累计调和，账面 delivered = max
+ *   （保守口径：宁少计，不重复计）。lost 同构：终态（failed/cancelled）op 的
+ *   未交付部分按同键 max-delta 调和，终态 op 每周期重现不会重复累加。
  */
-function syncAccountingFromOperations(_tick: number): void {
+function syncAccountingFromOperations(tick: number): void {
   const operations = loadOperations();
+  let orphanDeliveries = 0;
+  let legacyOperations = 0;
 
   for (const op of operations) {
     // 只处理 supply 类型的 Operation（跨房调拨）
     if (op.type !== "supply") continue;
 
-    // 从 Operation 的 sourceRoom/targetRoom 推导 requestId
-    // Plan 的 requestId 格式: `tr:${scope}:${sourceRoom}:${targetRoom}:${resource}:${seq}`
-    // Operation 不直接存储 requestId，用 (source, target, resource) 匹配
-    const matchingReqs = findMatchingRequests(op.sourceRoom, op.targetRoom, op.resource);
+    // 部署前存量：无义务身份，不猜绑（方案 D.4）
+    if (op.demandId === undefined) {
+      legacyOperations++;
+      continue;
+    }
 
-    for (const reqId of matchingReqs) {
-      const acc = accountingByRequestId.get(reqId);
-      if (!acc) continue;
+    // 义务不在册：不凭空建账，只留观测痕迹
+    const acc = accountingByDemandId.get(op.demandId);
+    if (!acc) {
+      orphanDeliveries++;
+      continue;
+    }
 
-      // 同步 delivered
-      if (op.deliveredAmount > acc.delivered) {
-        const delta = op.deliveredAmount - acc.delivered;
-        const updated = recordDelivered(acc, delta);
-        accountingByRequestId.set(reqId, updated);
-      }
+    // 同步 delivered（max-delta：增量只应用一次）
+    if (op.deliveredAmount > acc.delivered) {
+      const delta = op.deliveredAmount - acc.delivered;
+      accountingByDemandId.set(op.demandId, recordDelivered(acc, delta));
+    }
 
-      // 同步 lost（Operation 失败时）
-      if (op.status === "failed" || op.status === "cancelled") {
-        const lostAmount = op.requestedAmount - op.deliveredAmount;
-        if (lostAmount > 0) {
-          const current = accountingByRequestId.get(reqId)!;
-          if (lostAmount > current.lost) {
-            const updated = recordLost(current, lostAmount - current.lost);
-            accountingByRequestId.set(reqId, updated);
-          }
-        }
+    // 同步 lost（Operation 进入失败/取消终态时，未交付部分按同键调和）
+    if (op.status === "failed" || op.status === "cancelled") {
+      const lostAmount = op.requestedAmount - op.deliveredAmount;
+      if (lostAmount > acc.lost) {
+        const current = accountingByDemandId.get(op.demandId)!;
+        const delta = lostAmount - current.lost;
+        accountingByDemandId.set(op.demandId, recordLost(current, delta));
       }
     }
+  }
+
+  // 观测落账（与 recordLogisticsRejection 同风格）：有 orphan/legacy 才写 Memory，
+  // 口径 = 每次同步周期（~100t）遇到一条计一次（op 存续期间重复计入，数字 = 频次×规模）。
+  if (orphanDeliveries > 0 || legacyOperations > 0) {
+    recordOperationAccounting(orphanDeliveries, legacyOperations, tick);
   }
 }
 
@@ -474,49 +532,24 @@ function loadOperations(): import("../../domain/operation/agenda-item").Operatio
 }
 
 /**
- * 在 Accounting 缓存中查找与 (source, target, resource) 匹配的 requestId。
- */
-function findMatchingRequests(sourceRoom: string, targetRoom: string, resource: string): string[] {
-  const result: string[] = [];
-  for (const [reqId] of accountingByRequestId) {
-    // requestId 格式: tr:${scope}:${source}:${target}:${resource}:${seq}
-    const parts = reqId.split(":");
-    if (
-      parts.length >= 5 &&
-      parts[2] === sourceRoom &&
-      parts[3] === targetRoom &&
-      parts[4] === resource
-    ) {
-      result.push(reqId);
-    }
-  }
-  return result;
-}
-
-/**
  * 清理已完成的 Accounting 条目（防止 Map 无限增长）。
- * 完成条件：delivered + lost >= requested 且超过 500 tick 未更新。
+ * 完成条件：delivered + lost >= requested（remaining=0）且不在本周期 Plan 中。
  */
-function cleanupCompletedAccounting(_tick: number): void {
-  // Accounting 不存储 tick，用 globalCache 的 logisticsPlan.tick 作为近似
-  // 清理条件：Plan 中不再包含该 requestId，且 Accounting 的 remaining = 0
-  const currentPlan = globalCache().logisticsPlan?.plan;
-  const currentReqIds = new Set(currentPlan?.requests.map(r => r.requestId) ?? []);
-
-  for (const [reqId, acc] of accountingByRequestId) {
-    // 如果不在当前 Plan 中且已完成/失败，清理
-    if (!currentReqIds.has(reqId) && acc.remaining <= 0) {
-      accountingByRequestId.delete(reqId);
+function cleanupCompletedAccounting(currentDemandIds: ReadonlySet<string>): void {
+  for (const [demandId, acc] of accountingByDemandId) {
+    // 如果不在本周期 Plan 中且已完成/失败，清理
+    if (!currentDemandIds.has(demandId) && acc.remaining <= 0) {
+      accountingByDemandId.delete(demandId);
     }
   }
 
   // 安全上限：最多保留 200 条 Accounting（防止异常情况下的无限增长）
-  if (accountingByRequestId.size > 200) {
-    // 删除最早创建的条目（按 requestId 排序，旧的先删）
-    const sorted = [...accountingByRequestId.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-    const toRemove = sorted.slice(0, accountingByRequestId.size - 200);
+  if (accountingByDemandId.size > 200) {
+    // 删除最早创建的条目（按 demandId 排序，旧的先删）
+    const sorted = [...accountingByDemandId.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+    const toRemove = sorted.slice(0, accountingByDemandId.size - 200);
     for (const [id] of toRemove) {
-      accountingByRequestId.delete(id);
+      accountingByDemandId.delete(id);
     }
   }
 }

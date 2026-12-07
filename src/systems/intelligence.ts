@@ -134,6 +134,13 @@ export function getPlayerIntel(owner: string): PlayerIntelEntry | undefined {
   return playerEntries.get(owner);
 }
 
+/** 玩家域枚举查询（BIZ-5 敌对压力派生的数据源）：全部活跃条目快照。
+ * 与 queryRoomIntel 同风格——消费方只读取数，不直读 heap Map；
+ * 需要按 owner 单查的消费者仍走 getPlayerIntel。 */
+export function queryPlayerIntel(): PlayerIntelEntry[] {
+  return [...playerEntries.values()];
+}
+
 /**
  * 不可逆行动硬门槛查询（进攻/占领/大额调拨）：fact 级 + 可选年龄上限。
  * 语义见 domain isActionUsable——inferred/stale 一律拒绝。

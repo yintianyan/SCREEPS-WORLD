@@ -6,7 +6,10 @@ import type {
 import type { Priority, System, TickContext } from "../../kernel/contracts";
 import { globalCache } from "../../kernel/global-cache";
 import { queryEmpirePlannerInput, queryEmpirePlannerInputTick } from "./empire-economy";
-import { queryRoomIntel } from "../intelligence";
+import { queryRoomIntel, queryPlayerIntel } from "../intelligence";
+import { recordStrategicInputStale } from "../../kernel/memory";
+import { deriveAdversaryPressure } from "../../domain/expansion/adversary-pressure";
+import { playerIntelEntryToRecord } from "../../domain/defense/player-intel";
 import { evaluateExpansionPressure } from "../../domain/expansion/pressure";
 import { discoverCandidates } from "../../domain/expansion/discovery";
 import { scoreCandidates } from "../../domain/expansion/scoring";
@@ -51,6 +54,25 @@ function resolveMyUsername(): string | undefined {
  * 不执行任何 Expansion Action。只做评估、排序、Plan 生命周期管理。
  * 修复：推进 Plan 到 WAITING_EXECUTION 供 expansion-manager 消费。
  */
+
+/**
+ * Planner Input 快照的最大可接受年龄（tick）—— BIZ-6 输入有效期闸。
+ *
+ * 取 empire-economy interval（100）的 3 个周期：两个 interval 是两系统调度相位差
+ * 的理论上界（见 readiness-tick.test.ts 的常态年龄推演），第三个周期留给"被 CPU
+ * 档位跳过一整拍"的余量。超过它说明上游聚合已经长时间没跑（连续被跳过或
+ * safe-run 吞掉了构建段），在旧快照上做 discovery/ranking 会把陈旧读数当成
+ * 当拍决策依据 —— 此时跳过全量管线，只落标注 stale 的 dashboard + stats 落账。
+ * 领域常量（不放 CONFIG）：这是 planner 与上游调度节奏的耦合值，不随部署配置变。
+ *
+ * 三方案取舍（阶段 F 设计点 2）：快照有效期（本实现）> 相位同步 > 消费者延后。
+ * 相位同步依赖"两系统按固定相位先后运行"的调度假设——CPU 跳拍即失效，且失效
+ * 后无法观测；消费者延后把新鲜度判断留给每个读者，口径各自漂移、读数互相矛盾。
+ * 有效期闸是一处显式判定：降级行为（跳过全量管线 + stale 落账 + dashboard 标注）
+ * 全部可观测，且能在测试里钉死（见 planner-input-staleness.test.ts）。
+ */
+export const PLANNER_INPUT_MAX_AGE_TICKS = 300;
+
 export const expansionPlannerSystem: System = {
   name: "expansion-planner",
   priority: 1 as Priority,
@@ -61,7 +83,24 @@ export const expansionPlannerSystem: System = {
     const plannerInput = queryEmpirePlannerInput();
     if (!plannerInput) return;
 
+    // Planner Input 快照的构建拍与年龄（BIZ-6 新鲜度闸的输入）。
+    const plannerInputTick = queryEmpirePlannerInputTick();
+    const plannerInputAge = ctx.tick - plannerInputTick;
+
     // ── 步 1：Expansion Pressure ──
+    // BIZ-5：hasAdversaryPressure 从硬编码 false 改为从玩家情报派生（见
+    // deriveAdversaryPressure 的判据注释）。ownedRooms 在这里提前采集一次，
+    // 供超龄分支之前完成 pressure 计算，且与下方步 2 复用同一数组（避免
+    // 对 ctx.snapshots() 的重复遍历）。
+    const ownedRoomNames = Array.from(ctx.snapshots()).map(s => s.roomName);
+    const playerRecords = queryPlayerIntel().map(e => playerIntelEntryToRecord(e, ctx.tick));
+    const adversary = deriveAdversaryPressure({
+      ownedRooms: ownedRoomNames,
+      playerRecords,
+      tick: ctx.tick,
+      // 玩家 ≠ 己方（BIZ-5 判据 0）：排除情报面里理论不该存在的己方同名档案。
+      myUsername: resolveMyUsername(),
+    });
     const pressure = evaluateExpansionPressure({
       view: plannerInput.resourceView,
       budget: plannerInput.budget,
@@ -69,8 +108,53 @@ export const expansionPlannerSystem: System = {
       gclLevel: Game.gcl?.level ?? 1,
       ownedRoomCount: plannerInput.resourceView.roomCount,
       candidateCount: Memory.kernel?.expansionCandidates?.length ?? 0,
-      hasAdversaryPressure: false,
+      hasAdversaryPressure: adversary.hasAdversaryPressure,
     });
+
+    // ── BIZ-6：Planner Input 超龄闸 ──
+    // 快照年龄超上限 → 跳过全量管线（在陈旧 resourceView/budget 上做 discovery、
+    // ranking、plan 生命周期推进会产出与当拍世界脱节的决策），只落标注 stale 的
+    // dashboard 保持外部可观测性，并把超龄事件落 stats（跨部署可查）。
+    // failedGates 照旧落：它们本来就引用的是这份旧缓存，如实落盘旧值 + 明示年龄，
+    // 比漏掉这一趟的读数诚实。
+    if (plannerInputAge > PLANNER_INPUT_MAX_AGE_TICKS) {
+      recordStrategicInputStale(ctx.tick, plannerInputAge);
+      if (!Memory.kernel) Memory.kernel = {};
+      const staleSummary =
+        `Expansion Dashboard @${ctx.tick} | Pressure=${pressure.level}(${pressure.score.toFixed(2)})` +
+        ` | stale planner input (age=${plannerInputAge}) | pipeline skipped`;
+      Memory.kernel.expansionDashboard = {
+        tick: ctx.tick,
+        readinessTick: plannerInputTick,
+        plannerInputAge,
+        summary: staleSummary,
+        failedGates: plannerInput.readiness.gates
+          .filter(g => !g.passed)
+          .map(g => `${g.name}(v=${g.value}|${g.condition})`),
+        adversaryEvidence: adversary.evidence ?? undefined,
+      };
+      const gStale = globalCache();
+      const tieredBudgetStale = computeTieredBudget(plannerInput.budget);
+      gStale.expansionDashboard = {
+        tick: ctx.tick,
+        pressure: { level: pressure.level, score: pressure.score, dimensions: pressure.dimensions },
+        adversaryEvidence: adversary.evidence ?? undefined,
+        readiness: {
+          readiness: plannerInput.readiness.readiness,
+          evidence: plannerInput.readiness.evidence,
+          failedGates: plannerInput.readiness.gates.filter(g => !g.passed).map(g => g.name),
+        },
+        budget: {
+          available: tieredBudgetStale.availableExpansion,
+          total: tieredBudgetStale.totalEnergy,
+          coreInvaded: tieredBudgetStale.coreInvaded,
+        },
+        candidates: { total: 0, qualified: 0, rejected: 0, unknown: 0 },
+        plans: { active: 0, waitingExecution: 0 },
+        summary: staleSummary,
+      };
+      return;
+    }
 
     // ── 步 5：从 Memory 反序列化已有 Plan（提前到 pressure 之后做早退判断） ──
     let plans = deserializePlans(Memory.kernel?.expansionPlans);
@@ -91,6 +175,7 @@ export const expansionPlannerSystem: System = {
       Memory.kernel.expansionDashboard = {
         tick: ctx.tick,
         readinessTick: queryEmpirePlannerInputTick(),
+        plannerInputAge,
         summary: `Expansion Dashboard @${ctx.tick} | Pressure=LOW(early-exit) | no candidates, no active plans`,
         // 早退分支也要落 failedGates：它上面那份 heap 读数有，Memory 这份没有 ——
         // 于是"低压早退"之后读到的数组是**上一轮全量**留下的，摘要与闸门明细分属两次运行。
@@ -98,6 +183,7 @@ export const expansionPlannerSystem: System = {
         failedGates: plannerInput.readiness.gates
           .filter(g => !g.passed)
           .map(g => `${g.name}(v=${g.value}|${g.condition})`),
+        adversaryEvidence: adversary.evidence ?? undefined,
       };
       const g0 = globalCache();
       g0.expansionDashboard = {
@@ -121,7 +207,7 @@ export const expansionPlannerSystem: System = {
     }
 
     // ── 步 2：Candidate Discovery ──
-    const ownedRoomNames = Array.from(ctx.snapshots()).map(s => s.roomName);
+    // ownedRoomNames 已在步 1 之前采集（BIZ-5 的敌对压力派生需要它），此处复用。
     const intelBySponsor: Record<string, Record<string, RoomIntel>> = {};
     for (const entry of queryRoomIntel()) {
       (intelBySponsor[entry.observedBy] ??= {})[entry.subject] = entry.payload;
@@ -307,6 +393,7 @@ export const expansionPlannerSystem: System = {
     const dashboard = buildExpansionDashboard({
       tick: ctx.tick,
       pressure,
+      adversaryEvidence: adversary.evidence,
       readiness: plannerInput.readiness,
       budget: tieredBudget,
       candidates: allCandidates,
@@ -319,6 +406,7 @@ export const expansionPlannerSystem: System = {
     Memory.kernel.expansionDashboard = {
       tick: ctx.tick,
       readinessTick: queryEmpirePlannerInputTick(),
+      plannerInputAge,
       summary: dashboard.summary,
       // 截断要留痕：`expansionCandidates` 只落盘前 CANDIDATE_PERSIST_CAP 条，读数人拿它的
       // length 当池规模就会把前缀当全集（同族先例＝`stats.cpuBySystem` 的 top-10 榜）。
@@ -329,6 +417,7 @@ export const expansionPlannerSystem: System = {
       // 这一个词，而 G0（在打仗）/G1（有活威胁）/G6（CPU 余量）三种 NOT_READY 的动作
       // 完全不同 —— 分不清就会去优化错的那一个。
       failedGates: dashboard.readiness.failedGates,
+      adversaryEvidence: adversary.evidence ?? undefined,
     };
 
     log.info("expansion-planner", `expansion-planner: ${dashboard.summary}`);

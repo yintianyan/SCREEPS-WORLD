@@ -54,7 +54,7 @@ import { selectBody } from "../../config/bodies";
 
 // imports
 import { buildSupplyNodes } from "../../domain/operation/supply-node";
-import { buildDemandNodes } from "../../domain/operation/demand-node";
+import { buildDemandNodes, demandNodeId } from "../../domain/operation/demand-node";
 import { buildNetworkSnapshot } from "../../domain/operation/network-snapshot";
 import {
   allocateNetwork,
@@ -553,6 +553,9 @@ export const agendaManagerSystem: System = {
         if (amount <= 0) continue;
 
         const deadline = ctx.tick + DEFAULT_OPERATION_DEADLINE;
+        // allocateNetwork 只产出 energy 调拨（supply/demand 节点均按 energy 构建），
+        // targetRoom 即需求房 ⇒ demandId 从 op 自身显式字段精确派生（与
+        // demandNodeId 同格式），供会计同步按义务归属交付。
         const op = createOperation(
           plan.sourceRoom,
           plan.targetRoom,
@@ -561,6 +564,7 @@ export const agendaManagerSystem: System = {
           plan.priority,
           deadline,
           ctx.tick,
+          demandNodeId({ room: plan.targetRoom, resource: "energy" }),
         );
 
         const readyResult = markReady(op, ctx.tick);
@@ -612,6 +616,8 @@ export const agendaManagerSystem: System = {
         if (amount <= 0) continue;
 
         const deadline = Math.min(req.deadline, ctx.tick + DEFAULT_OPERATION_DEADLINE);
+        // Plan 驱动：请求自带交付义务身份（TransportRequestV2.demandId），原样固化到
+        // Operation —— 会计同步按此键精确归属，跨周期请求重生成不撕裂身份。
         const op = createOperation(
           req.source.room,
           req.destination.room,
@@ -620,6 +626,7 @@ export const agendaManagerSystem: System = {
           req.priority as 0 | 1 | 2 | 3,
           deadline,
           ctx.tick,
+          req.demandId,
         );
 
         const readyResult = markReady(op, ctx.tick);

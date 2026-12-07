@@ -6,9 +6,12 @@
  * 塔 hits 100000 不可破（保证战果核验 = failure → 满额黑名单），塔能量 1000
  * （100 发，足够打出止损链）。scout 种在塔射程外（角落 ≥25 格）维持视野。
  *
- * 战争驱动：invader 注入 0..6000t → war@≈5001 → boost 宽限 2500t（无 lab 永远
- * 降级裸攻）→ advance≈7501 → 编队进塔火圈 → 战损 → spawned 累计超
- * squadSize(5)×2.5=12.5 → 止损收摊（REASON_ATTRITION）。
+ * 战争驱动：具名玩家敌意注入维持 playerThreatRecent → war@≈5001。BIZ-9 单写者契约下
+ * （legacy fallback 退役）war 姿态不再自动立项敌方房目标（唯一写者只产防御型
+ * 目标），故 war 确立后预置兼容形状 warPlan（squadSize 5 + healer 3 =
+ * fullSquadSize 8，与 legacy decideSquadSize 编制一致）→ boost 宽限 2500t（无
+ * lab 永远降级裸攻）→ advance≈立项+2500 → 编队进塔火圈 → 战损 → spawned
+ * 累计超 fullSquadSize(8)×2.5=20 → 止损收摊（REASON_ATTRITION）。
  *
  * 断言（止损三链，cap = fullSquadSize(5 攻 + 3 奶 = 8) × 2.5 = 20）：
  *  1. 满编才 advance：phase=="advance" 的样本 spawned ≥ fullSquadSize——
@@ -149,16 +152,16 @@ describe("E2E-023 止损链实测 — 超限收摊/黑名单冷却/满编才推�
       [44, 35],
     ];
 
-    // 驻留 invader 轮换位（家塔 (20,20) 射程外 ≥35 格）：TTL 1500 > 注入间隔
+    // 驻留敌意轮换位（家塔 (20,20) 射程外 ≥35 格）：TTL 1500 > 注入间隔
     // 1250t，必须轮换格子——同格注入撞上仍存活的前代会被引擎静默拒绝，
     // 世代链断裂 → liveThreat 空窗 → war 姿态被 anyRecovery 打回。
-    const invaderSpots: Array<[number, number]> = [
+    const hostileSpots: Array<[number, number]> = [
       [46, 46],
       [45, 46],
       [46, 45],
       [45, 45],
     ];
-    let invaderSeq = 0;
+    let hostileSeq = 0;
     // 窗口以**立项时刻**为基准，不用绝对 tick 数：塔与 storage 真正生效后，入侵者被
     // 更快清掉 → threatRecent/驻留计时改变 → war 立项时间大幅漂移（实测从 ~t5000 漂到
     // t9001）。原来写死的 12000t 让止损链（动员→战损累加→收摊→黑名单→冷却）没有跑道，
@@ -167,6 +170,7 @@ describe("E2E-023 止损链实测 — 超限收摊/黑名单冷却/满编才推�
     /** 逐 tick 观测到的 warPlan 现场（探针 250t 采样会漏掉短命计划，见循环内注释）。 */
     const planTicks: Array<{ tick: number; spawned: number; phase: string }> = [];
     let firstPlanTick: number | undefined;
+    let planPreset = false;
     for (let i = 0; i < totalStages; i++) {
       // 每 500t（偶数 stage）补种 scout（视野 = fact 情报生命线，同 E2E-022）。
       if (i % 2 === 0) {
@@ -181,7 +185,7 @@ describe("E2E-023 止损链实测 — 超限收摊/黑名单冷却/满编才推�
       // 每 1250t（i%5==0）补种 2 只 harvester（TTL 1500 → 新旧重叠）：编制恒 ≥2
       // → understaffed/bootstrap 永不发生 → anyRecovery 恒假 → war→fortify 降级
       // 路径（anyRecovery && !liveThreat）从经济侧彻底封死，war 姿态由
-      // threatRecent（invader 注入刷新）单独稳定支撑。
+      // threatRecent（敌意注入刷新）单独稳定支撑。
       if (i % 5 === 0) {
         await injectFriendlyCreep(
           runner,
@@ -202,13 +206,28 @@ describe("E2E-023 止损链实测 — 超限收摊/黑名单冷却/满编才推�
           { role: "harvester", home: HOME },
         );
       }
-      // 每 1250t（i%5==0）补种驻留 invader（无甲 [attack,move]：defender 快速
-      // 猎杀 → threatAssessments 窗口极短 → canonical planner 静默、legacy
-      // W1N1 plan 不被覆盖；count 增长刷新 lastHostileAt → threatRecent 恒鲜）。
+      // 每 1250t（i%5==0）补种驻留具名玩家敌意 Enemy（复用敌房塔注入创建的
+      // 用户；姿态机 war 全链只认玩家尺 lastPlayerHostileAt，NPC invader 驱动
+      // 不了 war 姿态）。无甲 [attack,move]：defender 快速猎杀 →
+      // threatAssessments 窗口极短 → canonical planner 静默；count 增长刷新
+      // lastPlayerHostileAt → playerThreatRecent 恒鲜。
       if (i % 5 === 0) {
-        const [ix, iy] = invaderSpots[invaderSeq % invaderSpots.length] ?? [46, 46];
-        invaderSeq++;
-        await injectHostile(runner, HOME, ix, iy, ["attack", "move"], `invader-${i}`, "invader");
+        const [ix, iy] = hostileSpots[hostileSeq % hostileSpots.length] ?? [46, 46];
+        hostileSeq++;
+        await injectHostile(runner, HOME, ix, iy, ["attack", "move"], `enemy-raider-${i}`, "Enemy");
+      }
+
+      // 预置 warPlan（BIZ-9 单写者契约）：legacy fallback 退役后，war 姿态下对
+      // 敌方房不再自动立项——唯一写者只产防御型目标（自有房/远矿）。本场景的
+      // 合同对象是止损链而非立项环节，故 war 姿态确立后直接预置兼容形状计划
+      // （形状参照 writeCompatibleWarPlan：targetRoom/sponsor/squadSize/since/
+      // towersSeen/phase/spawned）。squadSize=5 + healer 3 = fullSquadSize 8，
+      // 与 legacy decideSquadSize 对塔房的编制一致；towersSeen=1（塔在）。
+      if (!planPreset && (postureTimeline.at(-1) ?? "").endsWith(":war")) {
+        await runner.bot.sendConsole(
+          `Memory.kernel.warPlan = { targetRoom: "${TARGET}", sponsor: "${HOME}", squadSize: 5, since: Game.time, towersSeen: 1, phase: "build", spawned: 0 };`,
+        );
+        planPreset = true;
       }
 
       // 止损链探针：posture/spawned/tgt/phase + warBlacklist + warStandDownUntil。

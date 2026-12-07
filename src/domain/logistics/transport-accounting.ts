@@ -3,18 +3,24 @@
 // ─── Transport Accounting 模型 ────────────────────────────
 
 /**
- * Transport Accounting — 单 Request 级会计。
+ * Transport Accounting — 单交付义务（demandId）级会计（阶段 D / BIZ-3：义务视角）。
+ *
+ * 键语义：requestId 每规划周期重生成，不能作会计键；demandId =
+ * "demand:{room}:{resource}" 是交付义务的稳定业务键 —— 同一义务跨周期的多个
+ * 请求视图共享同一条目，交付累计不随请求重生而重置或复制。
  */
 export interface TransportAccounting {
-  /** 关联的 Request ID。 */
-  requestId: string;
-  /** 请求总量。 */
+  /** 会计键 = 交付义务稳定身份（"demand:{room}:{resource}"）。 */
+  demandId: string;
+  /** 最近一次为该义务生成请求的 requestId（显示用途，每次该 demand 产生新请求时刷新）。 */
+  lastRequestId: string;
+  /** 请求总量（首次在册时的请求量；义务规模演化以交付调和为准，分母不回退）。 */
   requested: number;
   /** 已分配量（所有 Assignment 的 assignedAmount 之和）。 */
   assigned: number;
   /** 已装载量。 */
   loaded: number;
-  /** 已交付量。 */
+  /** 已交付量（累计计数器：由 Operation.deliveredAmount 按 max-delta 调和，见 syncAccountingFromOperations）。 */
   delivered: number;
   /** 损失量。 */
   lost: number;
@@ -25,7 +31,7 @@ export interface TransportAccounting {
   /** ROI = delivered / cost。 */
   roi: number;
   /**
-   * 首次在册 tick（2026-11-22 加列）：logistics-health 用它区分「新请求还没来得及交付」
+   * 首次在册 tick（2026-11-22 加列）：logistics-health 用它区分「新义务还没来得及交付」
    * 与「真的饿死无人服务」—— 线上实证 2 条在途请求把交付率打成 0% ⇒ level=critical，
    * 与 empireHealth 的 logistics=1.0 互相打脸。旧快照无此列按 undefined 处理（视为已过宽限）。
    */
@@ -39,12 +45,14 @@ export interface TransportAccounting {
  * 纯函数。tick = 首次在册拍（deliver 宽限判定的锚点；缺省 undefined 保持旧形状兼容）。
  */
 export function createAccounting(
-  requestId: string,
+  demandId: string,
   requestedAmount: number,
+  lastRequestId: string,
   tick?: number,
 ): TransportAccounting {
   return {
-    requestId,
+    demandId,
+    lastRequestId,
     requested: Math.max(0, Math.floor(requestedAmount)),
     assigned: 0,
     loaded: 0,

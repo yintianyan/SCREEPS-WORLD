@@ -40,77 +40,19 @@ function importsOf(file: string): string[] {
   return out;
 }
 
-// ─── 规则 1: selectWarTarget / decideSquadSize 只能在 war-planner.ts 中使用 ───
+// ─── 规则 1: Legacy 选靶已退役（BIZ-9 单写者收敛），禁止任何文件复活 import ───
 
-describe("Legacy import 限制", () => {
-  it("selectWarTarget 只能被 war-planner.ts import", () => {
-    const allowed = ["systems/military/war-planner.ts"];
+describe("Legacy 选靶退役守卫", () => {
+  it("生产 src 无任何文件 import 已退役的 selectWarTarget / decideSquadSize", () => {
+    // 两个函数已随 war-planner 的 fallback 写入一并删除（domain/war/planning.ts
+    // 不再导出）；这里守的是「死代码复活」——谁想把它加回来，先过这道闸。
+    const re = /import\s*(?:type\s+)?\{[^}]*(?:selectWarTarget|decideSquadSize)[^}]*\}\s*from/s;
     const bad: string[] = [];
     for (const f of ALL_FILES) {
       const src = readFileSync(f, "utf8");
-      // 精确检测 import 语句中包含 selectWarTarget 的行
-      const lines = src.split(NL);
-      for (const line of lines) {
-        if (
-          line.includes("selectWarTarget") &&
-          !line.trim().startsWith("//") &&
-          !line.trim().startsWith("*")
-        ) {
-          // 如果是 import 块的一部分（以 import 开头或以逗号结尾或包含 from）
-          if (/^\s*(import|selectWarTarget|\})/.test(line) || line.includes("from")) {
-            break;
-          }
-          // 如果是实际调用也标记（需要检查是否是 import 语句的一部分）
-          if (/selectWarTarget\s*\(/.test(line) && !line.trim().startsWith("//")) {
-            // 这是调用，不是 import — 跳过
-            continue;
-          }
-        }
-      }
-      // 更简单的方法：检测是否有 import 块包含 selectWarTarget
-      const importBlockRe = /import\s*\{[^}]*selectWarTarget[^}]*\}/s;
-      if (importBlockRe.test(src)) {
-        const rel = relative(SRC, f);
-        if (!allowed.some(a => rel.endsWith(a))) {
-          if (!rel.endsWith("domain/war/planning.ts") && !rel.includes("tests/")) {
-            bad.push(rel);
-          }
-        }
-      }
+      if (re.test(src)) bad.push(relative(SRC, f));
     }
-    expect(bad, `selectWarTarget imported by: ${bad.join(", ")}`).toHaveLength(0);
-  });
-
-  it("decideSquadSize 只能被 war-planner.ts import", () => {
-    const allowed = ["systems/military/war-planner.ts"];
-    const bad: string[] = [];
-    for (const f of ALL_FILES) {
-      const src = readFileSync(f, "utf8");
-      // 精确检测 import 语句中包含 decideSquadSize 的行
-      const lines = src.split(NL);
-      let hasImport = false;
-      for (const line of lines) {
-        // 只匹配实际 import 语句（以 import 开头或在 import 块中）
-        if (/^\s*(decideSquadSize|\}|import)/.test(line) && line.includes("decideSquadSize")) {
-          hasImport = true;
-          break;
-        }
-        // 匹配多行 import 中的 decideSquadSize
-        if (/^\s*decideSquadSize[\s,]/.test(line)) {
-          hasImport = true;
-          break;
-        }
-      }
-      if (hasImport) {
-        const rel = relative(SRC, f);
-        if (!allowed.some(a => rel.endsWith(a))) {
-          if (!rel.endsWith("domain/war/planning.ts") && !rel.includes("tests/")) {
-            bad.push(rel);
-          }
-        }
-      }
-    }
-    expect(bad, `decideSquadSize imported by: ${bad.join(", ")}`).toHaveLength(0);
+    expect(bad, `retired legacy fns imported by: ${bad.join(", ")}`).toHaveLength(0);
   });
 });
 
@@ -207,71 +149,21 @@ describe("spawnCreep 边界", () => {
   });
 });
 
-// ─── 规则 6: Legacy 标记验证 ───
+// ─── 规则 6: WarPlan 单写者边界（BIZ-9）───
 
-describe("LEGACY_COMPATIBILITY_ONLY 标记", () => {
-  it("war-planner.ts 中 selectWarTarget 调用处有 LEGACY 标记", () => {
-    const f = resolve(SRC, "systems/military/war-planner.ts");
-    const src = readFileSync(f, "utf8");
-    const lines = src.split(NL);
-    let foundLegacyMark = false;
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]!;
-      // 检测实际调用（非注释行，包含 selectWarTarget 和括号）
-      if (
-        line.includes("selectWarTarget") &&
-        line.includes("(") &&
-        !line.trim().startsWith("//") &&
-        !line.trim().startsWith("*")
-      ) {
-        // 查找前 15 行是否有 LEGACY 标记
-        for (let j = Math.max(0, i - 15); j <= i; j++) {
-          if (lines[j]!.includes("LEGACY")) {
-            foundLegacyMark = true;
-            break;
-          }
-        }
-        if (!foundLegacyMark) break;
-      }
+describe("WarPlan 单写者边界", () => {
+  it("生产 src 中 Memory.kernel.warPlan 的赋值只出现在 war-planning-system.ts", () => {
+    // 唯一写者 = writeCompatibleWarPlan（operation + forceRequirement 投影）。
+    // war-planner 只读消费；demobilize 的 `delete` 是收摊义务不是写入，不在此列。
+    const allowed = "systems/military/war-planning-system.ts";
+    const re = /Memory\.kernel(?:!|\?)?\.warPlan\s*=(?!=)/;
+    const bad: string[] = [];
+    for (const f of ALL_FILES) {
+      const rel = relative(SRC, f);
+      if (rel.endsWith(allowed)) continue;
+      const code = codeLines(readFileSync(f, "utf8"));
+      if (re.test(code)) bad.push(rel);
     }
-    expect(foundLegacyMark, "selectWarTarget call lacks LEGACY_COMPATIBILITY_ONLY marker").toBe(
-      true,
-    );
-  });
-
-  it("war-planner.ts 中 decideSquadSize 调用处有 LEGACY 标记", () => {
-    const f = resolve(SRC, "systems/military/war-planner.ts");
-    const src = readFileSync(f, "utf8");
-    const lines = src.split(NL);
-    let foundLegacyMark = false;
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]!;
-      // 检测实际调用（非注释行，包含 decideSquadSize 和括号）
-      if (
-        line.includes("decideSquadSize") &&
-        line.includes("(") &&
-        !line.trim().startsWith("//") &&
-        !line.trim().startsWith("*")
-      ) {
-        for (let j = Math.max(0, i - 15); j <= i; j++) {
-          if (lines[j]!.includes("LEGACY")) {
-            foundLegacyMark = true;
-            break;
-          }
-        }
-        if (!foundLegacyMark) break;
-      }
-    }
-    expect(foundLegacyMark, "decideSquadSize call lacks LEGACY_COMPATIBILITY_ONLY marker").toBe(
-      true,
-    );
-  });
-
-  it("domain/war/planning.ts 头部有 LEGACY 标记", () => {
-    const f = resolve(SRC, "domain/war/planning.ts");
-    const src = readFileSync(f, "utf8");
-    // 检查前 30 行有 LEGACY_COMPATIBILITY_ONLY
-    const header = src.split(NL).slice(0, 30).join(NL);
-    expect(header).toContain("LEGACY_COMPATIBILITY_ONLY");
+    expect(bad, `warPlan assignment found in: ${bad.join(", ")}`).toHaveLength(0);
   });
 });

@@ -28,6 +28,22 @@ export interface TransportPlan {
   plannedAt: number;
   /** 规划原因。 */
   reason: string;
+  /**
+   * 规划层显式拒绝的非能量请求列表（BIZ-1 运输能力闸产物）。
+   *
+   * 纯规划 DTO：domain 层不触碰 Memory，由系统层（logistics-planner）遍历后
+   * 写入 Memory.kernel.stats.logisticsRejections 计数落账。
+   */
+  unsupported?: ReadonlyArray<{
+    /** 被拒绝的资源类型。 */
+    resource: ResourceConstant;
+    /** 需求来源标识（contract ID / "deficit-adhoc"）。 */
+    origin: string;
+    /** 被拒绝的量（cycleAmount 或 remaining）。 */
+    amount: number;
+    /** 拒绝原因。 */
+    reason: string;
+  }>;
 }
 
 // ─── 创建 ──────────────────────────────────────────────────

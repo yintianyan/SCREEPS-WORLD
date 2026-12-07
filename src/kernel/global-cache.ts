@@ -554,7 +554,7 @@ export interface GlobalCache {
   };
   // 【WO-DEAD 已删除】logisticsScaling — 只写不读的观测字段，无消费者。
   /**Transport Accounting 运行时追踪（logistics-planner 每 100t 写入）。
-   * 包含 summary 统计 + entries 每条 Request 的会计明细。
+   * 包含 summary 统计 + entries 每条交付义务（键 = demandId）的会计明细。
    * 标注为观测字段 — summary+entries 均无代码消费者，
    * 保留在 heap 供 console 内省。 */
   logisticsAccounting?: {
@@ -594,6 +594,11 @@ export interface GlobalCache {
    * key = cooldownKey(domain, room)，value = cooldown entry。
    * heap 存储 — global reset 丢失可接受（冷却期短，重开后快速重建）。 */
   recoveryCooldowns?: import("../domain/strategy/recovery-priority").CooldownTable;
+  /**structural_no_room 连续无法归因周期计数（empire-health-system 维护）。
+   * key = `domain:type`，value = 连续被能力门拦截的评估周期数；达
+   * STRUCTURAL_NO_ROOM_ESCALATION_STREAK 时经 escalation 路径显形（阶段 E，BIZ-4）。
+   * heap 存储 — global reset 丢失可接受（streak 断线后从 0 重新累计，升级只延迟不丢失）。 */
+  structuralNoRoomStreak?: Map<string, number>;
   /**健康度历史（empire-health-system 追踪，用于 Thrashing 检测）。heap 存储。 */
   __healthHistory?: Array<{ tick: number; level: string; score: number }>;
   /**姿态历史（empire-health-system 追踪，用于 Thrashing 检测）。heap 存储。 */

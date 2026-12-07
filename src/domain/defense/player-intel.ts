@@ -516,3 +516,101 @@ export function makePrediction(
     evidence: description,
   };
 }
+
+// ═══════════════════════════════════════════════════════════
+// PlayerIntelEntry 适配层（阶段 F / BIZ-5、BIZ-7）
+// ═══════════════════════════════════════════════════════════
+
+import { INVADER_USERNAME, type PlayerIntelEntry } from "../intel";
+
+/**
+ * 判定敌对 creep 的 owner 是否为可建档玩家。
+ *
+ * 排除三类：缺 owner（对象残影）、NPC Invader（core 占坑不是战争信号）、
+ * Source Keeper（区域 NPC，攻击它是运营事件不是战争信号）。"unknown" 一并排除：
+ * 把"读不到 owner"记成"有一个未知玩家"会让情报面凭空长出假档案。
+ */
+export function isTrackablePlayerOwner(owner: string): boolean {
+  return owner !== "unknown" && owner !== INVADER_USERNAME && owner !== "Source Keeper";
+}
+
+/**
+ * 把 intelligence 的 PlayerIntelEntry（玩家域威胁记忆）适配为 PlayerIntelRecord。
+ *
+ * 为什么需要这层：PlayerIntelRecord（evidence/aggregatedConfidence/threatIndex）此前
+ * 在生产链路上零生产者——buildPlayerIntelRecord 只在类型层面存在；intelligence 实际
+ * 维护的是 PlayerIntelEntry（owner/lastSeenAt/lastHostileAt/rooms）。本函数是两者之间
+ * 的唯一翻译点，翻译策略刻意保守：
+ *
+ * - 只把**敌对信号**（lastHostileAt>0）翻译成 COMBAT_LOG FACT 证据（描述含
+ *   "hostile attack" 关键词，经 extractThreatSignal 语义提取出基准威胁信号），
+ *   走 buildPlayerIntelRecord 的既有聚合管线（freshness decay → threatIndex /
+ *   aggregatedConfidence）——过期敌对信号经 decay 自动归 UNKNOWN / threatIndex 0，
+ *   不在此重复造降级。
+ * - 中立活动观测（lastSeenAt/rooms）**不**生成证据：一个只是被 observer 看到的
+ *   邻居不该因"被看见过"而获得非 UNKNOWN 情报置信度（那会在战争授权链上
+ *   无中生有地解锁进攻放行）。lastActiveRoom 取 rooms 中最近观测的房名，
+ *   仅作位置证据使用。
+ *
+ * 纯函数；不读 Game/Memory。
+ */
+export function playerIntelEntryToRecord(
+  entry: PlayerIntelEntry,
+  currentTick: number,
+): PlayerIntelRecord {
+  const evidence: IntelEvidence[] = [];
+  if (entry.lastHostileAt > 0) {
+    // 敌对信号的唯一真实语义：该玩家最近一次在黑名单房被观测 / 在自有房持威胁部件。
+    // 描述用 "hostile attack" 关键词——extractThreatSignal 按关键词提取威胁信号
+    // （基准 30 + attack 30 = 60），恰够越过扩张侧 ADVERSARY_THREAT_INDEX 判据；
+    // 具体数值由聚合管线按 freshness decay 决定，本层不硬编码结果。
+    evidence.push(
+      makeCombatLogFact(
+        entry.lastHostileAt,
+        currentTick,
+        "hostile attack signal (own-room threat / blacklist hit)",
+      ),
+    );
+  }
+
+  // lastActiveRoom = 最近观测到该玩家活动的房（rooms: 房名 → 最近观测 tick）。
+  let lastActiveRoom: string | undefined;
+  let latestRoomTick = 0;
+  for (const [roomName, seenAt] of Object.entries(entry.rooms)) {
+    if (seenAt > latestRoomTick) {
+      latestRoomTick = seenAt;
+      lastActiveRoom = roomName;
+    }
+  }
+
+  const record = buildPlayerIntelRecord(entry.owner, evidence, currentTick, false, lastActiveRoom);
+  // PlayerIntelRecord.lastUpdated 语义 = 记录最后更新拍；entry 的对应物是 lastSeenAt
+  // （buildPlayerIntelRecord 会盖 currentTick，这里回填 Entry 的真实时间轴，
+  // 让消费方的 computeFreshness(tick - lastUpdated) 读到真实年龄而非"刚刚"）。
+  record.lastUpdated = entry.lastSeenAt;
+  return record;
+}
+
+/**
+ * PlayerIntelRecord → PlayerIntelSummary（threat-assessment 的旧消费形状）投影。
+ * Summary 是 Record 的字段子集，不携带证据链——消费方（inferThreatIntent）只用
+ * threatIndex/blacklist/lastActiveRoom 三个字段。
+ */
+export function toPlayerIntelSummary(record: PlayerIntelRecord): PlayerIntelSummaryShape {
+  return {
+    username: record.username,
+    threatIndex: record.threatIndex,
+    blacklist: record.blacklist,
+    lastActiveRoom: record.lastActiveRoom,
+    nemesisDistance: record.nemesisDistance,
+  };
+}
+
+/** PlayerIntelSummary 的结构形状（与 threat-assessment.ts 的同名接口字段一致）。 */
+export interface PlayerIntelSummaryShape {
+  username: string;
+  threatIndex: number;
+  blacklist: boolean;
+  lastActiveRoom?: string;
+  nemesisDistance?: number;
+}

@@ -377,11 +377,10 @@ describe("systems 间值导入审计", () => {
     // 合并进父系统的规划模块（父系统内部门控调用，同架构单元编排）
     "systems/room/logistics.ts:systems/room/logistics-planner.ts",
     "systems/empire/empire-strategy.ts:systems/empire/specialization-planner.ts",
-    // 收摊义务的唯一实现：warPlan 有两个写者（兼容投影 / legacy 选目标），而
-    // "换目标必须先清算旧编队（recycle + 撤请求 + 止损信号）"这条义务只有一份实现，
-    // 在 war-planner.demobilize。换目标时调它，而不是抄第二份收摊。
-    // 出口条件：两写者合并为单一 Operation 生命周期属主后，此边应随 demobilize
-    // 一起迁进那个属主并从本表删除。
+    // 收摊义务的唯一实现：换目标必须先清算旧编队（recycle + 撤请求 + 止损信号），
+    // 这条义务只有一份实现，在 war-planner.demobilize —— war-planning-system
+    // （WarPlan 唯一写者，BIZ-9 单写者收敛）改判换目标时调它，而不是抄第二份收摊。
+    // warPlan 的 legacy 第二写者已随 fallback 一并退役，此边仅为收摊义务保留。
     "systems/military/war-planning-system.ts:systems/military/war-planner.ts",
     // Squad 级战术状态的归属模块：战术状态必须有单一读写口，
     // 三个 stage runtime + combat-micro 原先各自从 warPlan.phase 现推（4 份副本）。
@@ -427,6 +426,10 @@ describe("systems 间值导入审计", () => {
     "systems/empire/territory-manager.ts:systems/remote/op-lifecycle.ts",
     "systems/remote/road-planner.ts:systems/remote/creep-recycle.ts",
     "systems/remote/road-planner.ts:systems/site-quota.ts",
+    // BIZ-7 威胁评估生产侧接线：room-state 的 buildThreatPlayerIntel 需要按 owner
+    // 单查 intelligence 的玩家域档案（getPlayerIntel，Map.get O(1)，威胁源玩家通常
+    // ≤2）。写侧仍是 intelligence 独占（IntelState 单写者未被破坏），此边只读。
+    "systems/room/room-state.ts:systems/intelligence.ts",
   ]);
 
   it("系统间值导入必须在白名单中", () => {

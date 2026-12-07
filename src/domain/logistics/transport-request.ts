@@ -1,6 +1,7 @@
 /** Transport Request V2 */
 
 import type { ResourceType } from "../operation/agenda-item";
+import { demandNodeId } from "../operation/demand-node";
 import type { RequestScope } from "../assignment/request-pool";
 
 // ─── Transport Request 状态机 ──────────────────────────────
@@ -8,7 +9,11 @@ import type { RequestScope } from "../assignment/request-pool";
 /**
  * Transport Request 状态机十态。
 
- * 状态流转：
+ * 【BIZ-8 定性（2026-12-04 核实）】十态只是模型描述 —— 本仓没有独立权威状态机
+ * 执行者来驱动这些流转；请求的真实执行生命周期权威 = Operation
+ * （Memory.kernel.agendas），status 字段在规划产出后不被人推进。
+
+ * 状态流转（模型描述）：
  *   pending → planned → assigned → in_transit → delivering → delivered
  *                                        ↓            ↓
  *                                    blocked       partial → planned (重新规划)
@@ -97,10 +102,14 @@ export interface RoutePreference {
 /**
  * Transport Request V2 — 统一运输请求模型。
 
- * 字段设计原则（MEMORY_ARCHITECTURE）：
- * - 存储在 Memory.kernel.transportRequests（瘦快照，只存 ID + 数字 + 枚举）
+ * 字段设计原则（MEMORY_ARCHITECTURE，BIZ-8 定性 — 2026-12-04 核实）：
+ * - 规划期 DTO / 可重建视图：每轮 planLogistics 重新生成，不持久化；
+ *   执行生命周期权威 = Operation（Memory.kernel.agendas）
+ * - `Memory.kernel.transportRequests` 键从未落盘（全仓无读写，旧注释所称
+ *   "存储在 Memory" 系文档虚构）
  * - 不存完整路径/历史/运行时索引
- * - 终态后归档删除（与 OperationContext 同模式）
+ * - heap 侧 Accounting（logistics-planner 的 accountingByDemandId，键 = demandId）
+ *   负责跨 tick 追踪，随 global reset 归零重建
 
  * 与现有 `TransportRequest`（request-pool.ts）的关系：
  * - V2 是上层统一接口，现有 TransportRequest 是房内执行层接口
@@ -110,6 +119,12 @@ export interface RoutePreference {
 export interface TransportRequestV2 {
   /** 全局唯一 ID："tr:<scope>:<sourceRoom>:<targetRoom>:<resource>:<seq>"。 */
   requestId: string;
+  /**
+   * 交付义务稳定身份（"demand:{destination.room}:{resource}"，由 demand-node.demandNodeId
+   * 派生）—— 会计与 Operation 绑定键。requestId 每规划周期重生成，demandId 跨周期
+   * 不变：同一义务的多个请求视图共享同一会计条目。
+   */
+  demandId: string;
   /** 资源类型。 */
   resource: ResourceType;
   /** 请求总量。 */
@@ -199,6 +214,9 @@ export function createRequest(
 ): TransportRequestV2 {
   return {
     requestId: makeRequestId(scope, source.room, destination.room, resource),
+    // 义务身份 = 目标房 + 资源（demand-node.demandNodeId 同源派生）；来源组合
+    // （合同/缺口/战争）只体现在 origin，不参与身份。
+    demandId: demandNodeId({ room: destination.room, resource }),
     resource,
     amount: Math.max(0, Math.floor(amount)),
     source,

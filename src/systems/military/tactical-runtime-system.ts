@@ -761,9 +761,13 @@ function submitReinforcementDemand(
  * SupplyDemand 写入 globalCache.tacticalSupplyDemands，
  * logistics-planner 消费并注入 DemandNode 管线。
 
+ * 语义：deliveryRoom = sponsor 储备 —— 补给送到 sponsor 房库存
+ * （编队从 home 出发），非前线交付；前线消耗由编队自行携带完成。
+
  * 只在 advance 相位产出（build 相位编队在 home，不需要远征补给）。
+ * 导出供单元测试直测（纯函数，不触 Game/Memory）。
  */
-function detectSupplyDemand(
+export function detectSupplyDemand(
   squad: SquadPlan,
   plan: NonNullable<KernelMemory["warPlan"]>,
   tick: number,
@@ -784,7 +788,8 @@ function detectSupplyDemand(
     operationId: squad.operationId,
     resource: "energy",
     amount: totalEnergy,
-    targetRoom: plan.sponsor, // 补给送到 sponsor 房（编队从 home 出发）
+    // 补给送到 sponsor 房储备（编队从 home 出发），非前线交付
+    deliveryRoom: plan.sponsor,
     priority: 1, // P1：战争物资高优先级
     tick,
     reason: `tactical supply for ${squad.members.length} members (boosted)`,

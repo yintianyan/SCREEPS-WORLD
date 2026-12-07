@@ -238,8 +238,31 @@ export class WorldBuilder {
     // 引擎的 creep.owner getter 是 runtimeData.users[o.user].username —— 注入必须带
     // 真实 user id（mockup world.reset 预置 NPC：'2'=Invader、'3'=Source Keeper），
     // 传 owner 字符串会被 DB 存下但 getter 解析 undefined 直接抛 TypeError。
-    const userId = owner === "source-keeper" ? "3" : "2";
     const carryCapacity = bodyParts.filter(t => t === "carry").length * 50;
+    let userId: string;
+    if (owner === "invader" || owner === "source-keeper") {
+      // NPC 白名单路径：映射到 world.reset 预置的 NPC 用户 id（行为与历史版本一致）。
+      userId = owner === "source-keeper" ? "3" : "2";
+    } else {
+      // 具名玩家路径：威胁分尺（room-state.classifyThreatOwners）把非 "Invader"
+      // 归为玩家敌意（lastPlayerHostileAt），而姿态机 war 全链只认玩家尺 ——
+      // NPC 注入永远驱动不了 war 姿态，玩家敌意场景必须注入具名真实用户。
+      // 查不到即建（用户形状与 ScenarioRunner.addEnemyOwnedRoom 一致，二者可
+      // 复用同一用户）。
+      const { db } = await this.world.load();
+      let [user] = await db.users.find({ username: owner });
+      if (!user) {
+        user = await db.users.insert({
+          username: owner,
+          cpu: 100,
+          cpuAvailable: 10000,
+          gcl: 1,
+          active: 10000,
+          badge: "enemy",
+        });
+      }
+      userId = user._id;
+    }
     await this.world.addRoomObject(roomName, "creep", x, y, {
       body: bodyParts.map(type => ({ type, hits: 100 })),
       name,

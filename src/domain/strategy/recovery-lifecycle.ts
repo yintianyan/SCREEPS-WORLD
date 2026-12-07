@@ -108,13 +108,95 @@ export function filterRequiresRoomActions(
   return { kept, blocked };
 }
 
+// ─── structural_no_room 连续无法归因的 streak 升级（阶段 E，BIZ-4）──
+
+/**
+ * 连续多少个评估周期"需房恢复需求无法归因到房间"后，发一次 escalation。
+ *
+ * 依据：恢复设计要求全局根因解析不出唯一房间时必须显式 manual_intervention /
+ * 等待更多证据，不得静默丢弃。能力门（filterRequiresRoomActions）拦截即"等待更多
+ * 证据"—— structural_no_room 观测已经是留痕，但若证据源永远不产出房间（如归因
+ * 判据持续不满足），拦截会无限期持续；streak 达阈值把"还在等"升级成用户可见的
+ * escalation 事件。数值取 5 = empire-health 5 个评估周期（interval 100t → 约 500t），
+ * 与一次恢复尝试的闭环时长同量级，既过滤归因抖动又不会让人等太久。
+ */
+export const STRUCTURAL_NO_ROOM_ESCALATION_STREAK = 5;
+
+/** streak 升级判定结果（纯数据；Memory/事件写入由调用方系统层完成）。 */
+export interface StructuralNoRoomStreakResult {
+  /** 新 streak 表（键 = `domain:type`；不改入参）。 */
+  streaks: Map<string, number>;
+  /** 本周期刚达阈值的键（同键连续达标只报一次；归因成功或条件消失后重新累计）。 */
+  fired: Array<{
+    /** streak 键（`domain:type`）。 */
+    key: string;
+    domain: string;
+    actionType: string;
+    /** 达阈值时的连续周期数（= STRUCTURAL_NO_ROOM_ESCALATION_STREAK）。 */
+    streak: number;
+  }>;
+}
+
+/**
+ * 对账 structural_no_room 的连续无法归因周期数（纯函数）。
+ *
+ * 每个评估周期调用一次（empire-health-system 的 run），语义是"连续 N 周期"：
+ *   - 本周期被能力门拦下的键（blocked）→ streak +1（同键一次对账只计 1，不按
+ *     动作条数膨胀 —— 同周期多个同键 blocked 是同一件事）；
+ *   - streak 恰好达 STRUCTURAL_NO_ROOM_ESCALATION_STREAK → 记入 fired（调用方
+ *     发 escalation）。继续恶化（6、7…）不再重复报 —— 已发过的事件 + structural_no_room
+ *     观测每周期照常累加，重复报只是噪声；
+ *   - 本周期成功归因（kept 出现同 domain:type）→ 该键清零（归因打通 = 证据到位，
+ *     旧 streak 不该延续到新病灶）；
+ *   - 本周期既无 blocked 也无归因的键 → 移除（"连续"断了，下回合从 0 重新累计，
+ *     防止久远旧 streak 让新病灶提前触发升级）。
+ *
+ * @param prev 上一周期的 streak 表（undefined = 首周期）
+ * @param gate 本周期能力门过滤结果
+ */
+export function reconcileStructuralNoRoomStreak(
+  prev: ReadonlyMap<string, number> | undefined,
+  gate: RoomDimensionGateResult,
+): StructuralNoRoomStreakResult {
+  const streaks = new Map(prev ?? []);
+  const fired: StructuralNoRoomStreakResult["fired"] = [];
+
+  // 本周期被拦键集合（同键去重：一次对账 = 一个周期，不按动作条数计）
+  const blockedKeys = new Set(gate.blocked.map(a => `${a.domain}:${a.type}`));
+
+  for (const key of blockedKeys) {
+    const next = (streaks.get(key) ?? 0) + 1;
+    streaks.set(key, next);
+    if (next === STRUCTURAL_NO_ROOM_ESCALATION_STREAK) {
+      const [domain, actionType] = key.split(":");
+      fired.push({ key, domain: domain ?? key, actionType: actionType ?? key, streak: next });
+    }
+  }
+
+  // 归因成功 → 清零；条件消失 → 移除。两者都表现为删键。
+  for (const k of gate.kept) streaks.delete(`${k.domain}:${k.type}`);
+  for (const key of [...streaks.keys()]) {
+    if (!blockedKeys.has(key)) streaks.delete(key);
+  }
+
+  return { streaks, fired };
+}
+
 // ─── Idempotency ──────────────────────────────────────────
 
 /**
  * 生成稳定的 Idempotency Key。
 
- * 不使用随机 ID——基于 domain + room + actionType + targetId 确定性生成。
- * 同一个失败在同一房间产生的同类型 Action 会得到相同的 key。
+ * 不使用随机 ID——基于 domain + room + actionType（+ rootCause）确定性生成。
+ * 行为定义（阶段 E，BIZ-4 收口）：
+ *   - rootCause 缺失 → 旧三段格式 `domain:type:room`（向后兼容，未接线生产者键不变）；
+ *   - rootCause 存在 → 四段 `domain:type:room:rootCause`：
+ *       · 同根因重放 → 同键幂等（不重复提交）；
+ *       · 不同根因同 type/room → 不同键互不遮蔽（此前同房同类型动作互相去重，
+ *         第二个根因的恢复永不发生 —— ABORT_REASON_MAP 里 ATTRITION/PLAN_TIMEOUT
+ *         "互相屏蔽"的注释即此缺陷的实证）；
+ *       · 根因变化 → 新键新周期（旧记录由追踪表 retention 衰减，不残留）。
+ *   - rootCause 必须稳定（禁含 tick/随机量），否则重放不再幂等。
 
  * @param action RecoveryAction
  * @returns 稳定 key
@@ -124,7 +206,8 @@ export function recoveryIdempotencyKey(action: RecoveryAction): string {
   // 统一（`failure:<dim>:<tick>` / `failure:colony:<room>:<tick>` / `war-abort:<room>`
   // 三种并存），旧实现固定取 split(":")[1]，在 colony 形状上拿到的是维度名，
   // 于是「三间房同类危机」塌成同一个键：第 2..N 间房的恢复永不发生。
-  return `${action.domain}:${action.type}:${action.room}`;
+  const base = `${action.domain}:${action.type}:${action.room}`;
+  return action.rootCause ? `${base}:${action.rootCause}` : base;
 }
 
 /**
@@ -152,6 +235,9 @@ export function isActionActive(record: RecoveryActionRecord | undefined): boolea
  *   2. 追踪表中有但状态为 succeeded/failed/terminal → 可以重新创建（新周期）
  *   3. 追踪表中有且状态为活跃 → 不重复提交
  *   4. 追踪表中有且状态为 retryable → 如果 cooldown 已过可以重试
+ *   5. 追踪表中有且状态为 blocked → 冷却到期后可以重试（阶段 E 审计修复：
+ *      blocked = 外部条件未满足而非动作失败，条件解除只能靠重试探测；
+ *      旧实现永久拒绝，出路只剩 retention 清理的隐式删记录，恢复被无谓拖延）
  */
 export function shouldSubmitAction(
   table: RecoveryActionTable,
@@ -187,7 +273,19 @@ export function shouldSubmitAction(
   }
 
   if (existing.state === "blocked") {
-    return { submit: false, reason: "blocked by external condition", existing };
+    // blocked = 外部条件未满足（威胁 / CPU 降级），不是动作本身的失败 ⇒ 冷却到期后
+    // 重试探测条件是否解除（同 failed/retryable 语义）。每轮重试若再被拒为 blocked，
+    // markBlocked 会刷新 updatedAt —— 记录不会在冷却窗口内被 retention 清掉；
+    // 条件长期不解除时每窗一次提交尝试 + recordRecoveryRejection 留痕（有界、可见）。
+    const cooldownEnd = existing.updatedAt + cooldownDuration;
+    if (currentTick >= cooldownEnd) {
+      return { submit: true, reason: "blocked cooldown expired, retrying", existing };
+    }
+    return {
+      submit: false,
+      reason: `blocked by external condition, cooldown ${cooldownEnd - currentTick}t remaining`,
+      existing,
+    };
   }
 
   // failed — 检查是否超过 maxAttempts
@@ -213,7 +311,7 @@ export function shouldSubmitAction(
 export function createActionRecord(
   action: RecoveryAction,
   tick: number,
-  maxAttempts: number = 3,
+  maxAttempts: number = DEFAULT_MAX_ATTEMPTS,
 ): RecoveryActionRecord {
   return {
     actionId: action.id,
@@ -490,29 +588,67 @@ export interface RetryPolicy {
   classification: RetryClassification;
 }
 
-/** 默认 Retry Policy 映射（按 Action 类型）。 */
-const DEFAULT_RETRY_POLICIES: Record<RecoveryActionType, RetryPolicy> = {
-  spawn_recovery: { maxAttempts: 3, cooldownDuration: 100, classification: "retryable" },
-  logistics_fix: { maxAttempts: 3, cooldownDuration: 200, classification: "retryable" },
-  energy_redirect: { maxAttempts: 2, cooldownDuration: 300, classification: "retryable" },
-  defense_response: { maxAttempts: 5, cooldownDuration: 50, classification: "retryable" },
-  population_rebuild: { maxAttempts: 2, cooldownDuration: 500, classification: "retryable" },
+/** 未列类型的默认尝试上限（域常量，不进 CONFIG —— 数值调整属需人工批复的项目红线）。 */
+export const DEFAULT_MAX_ATTEMPTS = 3;
+
+/**
+ * 按动作类型的重试上限表（阶段 E 审计产出，域常量）。
+ *
+ * 未列类型统一用 DEFAULT_MAX_ATTEMPTS（3）。跨类型差异只在有明确业务理由时设：
+ *   - manual_intervention 0：终态告警，根本不执行，重试无意义；
+ *   - auto_resolve 1：终态 ack（执行层特判直落 succeeded，此值仅兜底）；
+ *   - remote_stall / expansion_pause / cpu_conserve 1：单次请求/建议类动作，
+ *     语义上没有"再试一次"，失败即落终态告警；
+ *   - energy_redirect 2：单次成本高（500 能量）且失败多为结构性（无 storage /
+ *     distributor 已在岗），结构性失败多试无益，烧穿即 terminal 告警止损；
+ *   - population_rebuild 2：单次成本最高（800 能量，每试孵一窝 creep），
+ *     快速烧穿避免重复铺人口；
+ *   - development_resume 2：触发它的停摆判据要 10000 拍才成立、冷却已给 1000 拍，
+ *     两次已覆盖两轮孵化闭环，再多只是重复下单；
+ *   - defense_response 5：防御窗口时效性强、单次成本低（冷却仅 50t），威胁态势
+ *     变化快，需要比默认更宽的重试窗口。
+ * spawn_recovery / logistics_fix / terminal_trade 无差异化理由 → 默认 3（不列）。
+ */
+export const MAX_ATTEMPTS_BY_TYPE: Partial<Record<RecoveryActionType, number>> = {
+  manual_intervention: 0,
+  auto_resolve: 1,
+  remote_stall: 1,
+  expansion_pause: 1,
+  cpu_conserve: 1,
+  energy_redirect: 2,
+  population_rebuild: 2,
+  development_resume: 2,
+  defense_response: 5,
+};
+
+/** 冷却时长与重试分类映射（maxAttempts 统一取 MAX_ATTEMPTS_BY_TYPE，不在此重复）。 */
+const DEFAULT_RETRY_POLICIES: Record<RecoveryActionType, Omit<RetryPolicy, "maxAttempts">> = {
+  spawn_recovery: { cooldownDuration: 100, classification: "retryable" },
+  logistics_fix: { cooldownDuration: 200, classification: "retryable" },
+  energy_redirect: { cooldownDuration: 300, classification: "retryable" },
+  defense_response: { cooldownDuration: 50, classification: "retryable" },
+  population_rebuild: { cooldownDuration: 500, classification: "retryable" },
   // 触发它的那条停摆本身要 10000 拍才成立，所以冷却给长（1000 拍）：
   // 一次请求的孵化+通勤+开工闭环约几百拍，短冷却只会重复下单。
-  development_resume: { maxAttempts: 2, cooldownDuration: 1000, classification: "retryable" },
-  remote_stall: { maxAttempts: 1, cooldownDuration: 0, classification: "non_retryable" },
-  expansion_pause: { maxAttempts: 1, cooldownDuration: 0, classification: "non_retryable" },
-  terminal_trade: { maxAttempts: 3, cooldownDuration: 200, classification: "retryable" },
-  cpu_conserve: { maxAttempts: 1, cooldownDuration: 0, classification: "non_retryable" },
-  manual_intervention: { maxAttempts: 0, cooldownDuration: 0, classification: "non_retryable" },
-  auto_resolve: { maxAttempts: 1, cooldownDuration: 0, classification: "non_retryable" },
+  development_resume: { cooldownDuration: 1000, classification: "retryable" },
+  remote_stall: { cooldownDuration: 0, classification: "non_retryable" },
+  expansion_pause: { cooldownDuration: 0, classification: "non_retryable" },
+  terminal_trade: { cooldownDuration: 200, classification: "retryable" },
+  cpu_conserve: { cooldownDuration: 0, classification: "non_retryable" },
+  manual_intervention: { cooldownDuration: 0, classification: "non_retryable" },
+  auto_resolve: { cooldownDuration: 0, classification: "non_retryable" },
 };
 
 /**
  * 获取 Action 的 Retry Policy。
+ * maxAttempts 来源：MAX_ATTEMPTS_BY_TYPE（未列类型用 DEFAULT_MAX_ATTEMPTS）。
  */
 export function getRetryPolicy(actionType: RecoveryActionType): RetryPolicy {
-  return DEFAULT_RETRY_POLICIES[actionType] ?? DEFAULT_RETRY_POLICIES.auto_resolve;
+  const base = DEFAULT_RETRY_POLICIES[actionType] ?? DEFAULT_RETRY_POLICIES.auto_resolve!;
+  return {
+    ...base,
+    maxAttempts: MAX_ATTEMPTS_BY_TYPE[actionType] ?? DEFAULT_MAX_ATTEMPTS,
+  };
 }
 
 /**

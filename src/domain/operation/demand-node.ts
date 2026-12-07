@@ -14,6 +14,25 @@ import type { OperationPriority, ResourceType } from "./agenda-item";
 export type Criticality = "critical" | "high" | "normal" | "low";
 
 /**
+ * Demand 来源类型 — 标识需求由哪条生产链写入。来源必须显式声明，
+ * 下游不允许靠字段形状或写入顺序隐式区分生产链。
+ * - registry: RoomRegistry 基础缺口（agenda-manager 经 buildDemandNodes 产出）
+ * - war: WarPlan 预置物流需求（warLogisticsDemand 适配注入）
+ * - tactical: Tactical Runtime 战术补给需求（tacticalSupplyDemands 适配注入）
+ */
+export type DemandSource = "registry" | "war" | "tactical";
+
+/**
+ * 单条来源记录 — 聚合节点 sources 清单的元素。
+ */
+export interface DemandSourceEntry {
+  /** 来源类型。 */
+  source: DemandSource;
+  /** 来源标识（war = WarPlan 作战目标房；tactical = squadId；registry 通常省略）。 */
+  ref?: string;
+}
+
+/**
  * Demand Node — 单房单资源的需求节点。
  */
 export interface DemandNode {
@@ -21,6 +40,15 @@ export interface DemandNode {
   room: string;
   /** 资源类型。 */
   resource: ResourceType;
+  /** 需求来源（可选 — 兼容既有生产者；缺省按 registry 处理）。 */
+  source?: DemandSource;
+  /** 来源标识（可选）：war = WarPlan 作战目标房；tactical = squadId。 */
+  sourceRef?: string;
+  /**
+   * 聚合后的来源清单（可选）：同一 (room, resource) 交付义务的全部原因。
+   * 聚合节点必须填写；未聚合的单来源节点可省略。
+   */
+  sources?: ReadonlyArray<DemandSourceEntry>;
   /** 请求总量。 */
   requested: number;
   /** 优先级（由紧急度推导，0=最高）。 */
@@ -37,6 +65,26 @@ export interface DemandNode {
   firstSeen: number;
   /** 最近更新 tick。 */
   timestamp: number;
+}
+
+/**
+ * 生成稳定的需求业务 ID。稳定性要求：相同业务输入多次规划重跑产出同一 ID；
+ * 身份与元数据分离 —— 身份只由业务键构成，来源等元数据不参与身份（理由见下）。
+ * 格式 `demand:{room}:{resource}`。
+ *
+ * 稳定性依据：room + resource 是交付义务的稳定业务键 —— ID 是这两个字段的纯投影，
+ * 不含 tick / 自增序号 / 来源组合。来源（registry/war/tactical）与 sourceRef 只是
+ * 需求的元数据：来源组合跨周期会变（如 war 需求消失后聚合代表来源从 war 翻回
+ * registry），source 参与 ID 会把同一交付义务的会计身份撕裂，故聚合节点的
+ * 代表来源选取只影响可追溯性，不影响身份。
+ *
+ * TransportRequestV2.demandId（transport-request.createRequest）由本函数派生，
+ * 义务身份单点定义在此 —— 会计绑定链依赖两处格式一致，改动本格式必须同步核查。
+ *
+ * 纯函数 — 不访问 Game/Memory。
+ */
+export function demandNodeId(node: Pick<DemandNode, "room" | "resource">): string {
+  return `demand:${node.room}:${node.resource}`;
 }
 
 /**
@@ -72,6 +120,7 @@ export function buildDemandNode(
   return {
     room: entry.roomName,
     resource,
+    source: "registry",
     requested,
     priority,
     deadline,

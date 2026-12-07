@@ -236,15 +236,37 @@ export const recoveryExecutionSystem: System = {
         record = markSubmitted(record, tick);
       }
 
-      // 保存 Before-State 快照（用于后续 Verification）
+      // 保存 Before-State 快照（用于后续 Verification）。
+      // 快照捕获时机不变（仍在提交前），落表推迟到提交结果判定之后：
+      // noOp 动作不进执行/验证管线，没有验证消费方，落表纯属悬空数据。
       const beforeState = captureWorldSnapshot(g, action);
+
+      // ── 翻译并提交到执行系统 ──
+      const execResult = translateAndSubmit(action, ctx, record.correlationId);
+
+      if (execResult.submitted && execResult.noOp) {
+        // 显式空操作：执行器确认无需任何执行即视为成功 —— 立即落可验证终态，
+        // 不进执行/验证管线。复用 auto_resolve 的即时成功模式（attempts 已由
+        // markSubmitted +1，一次提交记一次成功）；不存 Before-State。
+        record = markSucceeded(markExecuting(record, tick), tick, "success");
+        record.executionRef = execResult.executionRef;
+        (g.recoveryActionTable as RecoveryActionTable).set(recoveryIdempotencyKey(action), record);
+        // tactical 来源：终态即 ack（与提交成功同一纪律），防信号占队/占槽。
+        if (entry.signalId) ackTacticalSignal(g, entry.signalId, tick);
+        if (entry.war) ackWarAbortSignal(g, tick);
+        log.info(
+          "recovery",
+          `[${tick}] recovery: NO_OP_ACK ${action.type}` +
+            ` domain=${action.domain} room=${action.room}` +
+            ` ref=${execResult.executionRef ?? "none"} corr=${record.correlationId}`,
+        );
+        continue;
+      }
+
       (g.recoveryBeforeStates as Map<string, RecoveryWorldSnapshot>).set(
         recoveryIdempotencyKey(action),
         beforeState,
       );
-
-      // ── 翻译并提交到执行系统 ──
-      const execResult = translateAndSubmit(action, ctx, record.correlationId);
 
       if (execResult.submitted) {
         // 提交成功
@@ -320,6 +342,14 @@ interface SubmitResult {
   submitted: boolean;
   executionRef?: string;
   reason: string;
+  /**
+   * 显式空操作：执行器确认「本动作无需任何执行即应视为已成功完成」。
+   * 提交侧必须立即 auto-resolve（直接落 succeeded 终态），禁止进入执行/验证管线
+   * —— 常量占位 ref（procurement:* 等）不是真实执行凭据，进管线后
+   * isExecutionRefActive 给不出真实答案，只会烧穿重试预算、在 escalation 清单里
+   * 反复立案（线上实证：mineral/terminal_trade attempts=3 terminal=true 反复累积）。
+   */
+  noOp?: true;
 }
 
 /**
@@ -679,10 +709,14 @@ function submitRemoteStall(
 
   const op = roomMem.remoteOps[targetRoom];
   if (!op || op.state === "abandoned") {
+    // 矿点不存在或已自行废弃 ⇒ 暂停目标已达成，无需任何执行。
+    // noOp：立即落成功终态 —— 废弃态的 op 永远不会转 paused，伪 ref 进验证
+    // 管线只能靠无关的域分数波动碰运气，白烧一次 non_retryable 预算。
     return {
       submitted: true,
       executionRef: `${homeRoom}:${targetRoom}`,
       reason: "already abandoned (idempotent)",
+      noOp: true,
     };
   }
 
@@ -711,10 +745,13 @@ function submitExpansionPause(
 
   const existing = Memory.kernel.expansionPausedUntil ?? 0;
   if (existing > ctx.tick) {
+    // 暂停窗口仍生效 ⇒ 暂停目标已达成，本次无需执行。noOp：立即落成功终态，
+    // 避免"目标已达成"的动作进验证管线后因域分数无变化烧穿成 escalation。
     return {
       submitted: true,
       executionRef: "expansion-pause",
       reason: "already paused (idempotent)",
+      noOp: true,
     };
   }
 
@@ -737,10 +774,13 @@ function submitTerminalTrade(
   const room = action.room;
   if (room === GLOBAL_ROOM) {
     // 没有房间维度的故障买能量无处交付 ⇒ 显式空操作，不发不相干的需求。
+    // noOp：提交侧立即落成功终态 —— 伪 ref 进验证管线只会烧穿重试预算，
+    // 在 escalation 清单里反复立案后经 retention 清除重启循环。
     return {
       submitted: true,
       executionRef: "procurement:no-room",
       reason: "action has no room dimension (GLOBAL_ROOM)",
+      noOp: true,
     };
   }
 
@@ -774,10 +814,13 @@ function submitTerminalTrade(
     affordable,
   );
   if (amount <= 0) {
+    // 无缺口（storage ≥ 危机买入地板，或 credits 不可负担）⇒ 显式空操作，不发布需求。
+    // noOp：同 GLOBAL_ROOM 分支 —— 立即落成功终态，禁止进验证管线空转烧穿。
     return {
       submitted: true,
       executionRef: "procurement:no-deficit",
       reason: `energy not deficient (storage=${storageEnergy})`,
+      noOp: true,
     };
   }
 
@@ -817,10 +860,14 @@ function submitCpuConserve(
     "recovery",
     `[${ctx.tick}] recovery: CPU_CONSERVE recommended — kernel bucket watchdog will handle`,
   );
+  // 本动作的全部产出就是这条建议，没有任何可执行/可验证的凭据。noOp：立即落
+  // 成功终态 —— 常量伪 ref 进验证管线后只能靠 cpu 域分数波动碰运气，烧穿即
+  // 误报 terminal escalation（真正的 CPU 处置归 kernel 看门狗所有）。
   return {
     submitted: true,
     executionRef: "cpu-conserve",
     reason: "cpu conserve recommended (kernel handles)",
+    noOp: true,
   };
 }
 
@@ -1085,10 +1132,14 @@ function submitDefenseResponse(
     ).length;
 
     if (livingDefenders >= 2) {
+      // 守卫已在岗 ⇒ 防御需求已被满足，无需任何执行。noOp：立即落成功终态
+      // —— "defenders-existing:*" 不是真实 spawn ref（按 role:room 解析必落空），
+      // 进验证管线会以 retryable 形态重试烧穿（defense_response 5×50t）。
       return {
         submitted: true,
         executionRef: `defenders-existing:${room}`,
         reason: `${livingDefenders} defenders already alive`,
+        noOp: true,
       };
     }
 
@@ -1142,10 +1193,14 @@ function submitDefenseResponse(
   }
 
   // MEDIUM 或更低 → tower-defense 独立处理
+  // 移交声明即本动作的全部产出：tower-defense 有独立链路，恢复管线没有可执行
+  // /可验证的凭据。noOp：立即落成功终态 —— 伪 ref 进验证管线会以 retryable
+  // 形态重试烧穿，制造与威胁实态无关的 escalation 噪声。
   return {
     submitted: true,
     executionRef: `tower-defense:${room}`,
     reason: `threat ${level} handled by tower-defense (posture=${posture})`,
+    noOp: true,
   };
 }
 
@@ -1293,6 +1348,10 @@ function verifyPendingActions(g: ReturnType<typeof globalCache>, ctx: TickContex
           table.set(key, newRecord);
           // 无进展超时也可能烧穿（attempts 已满时 markFailed 落 terminal）。
           recordTerminalTransitionOnce(newRecord, "no progress after 200t", tick);
+          // 阶段 E 审计（E.4）：烧穿到 terminal 与提交期烧穿、验证期 failed 同权 ——
+          // 落 escalation 清单/事件环。此前缺这一步：终态只有 heap 里的转移计数，
+          // 换码即失，"这条恢复从来没起过作用"在 Memory 里查无实据。
+          if (newRecord.state === "terminal") maybeRecordEscalation(newRecord, tick);
         }
         break;
     }
@@ -1301,6 +1360,13 @@ function verifyPendingActions(g: ReturnType<typeof globalCache>, ctx: TickContex
 
 /**
  * 检查执行引用是否仍然活跃。
+ *
+ * 兜底行为确认（不改）：非 spawn 族、非 remote_stall 的动作类型一律返回 true
+ * （默认视为活跃）—— 即未识别的 ref 不会因「引用失活」提前转入 verifying，
+ * 只能靠 World State 对比在时间窗后判定。因此执行器侧绝不允许把常量占位 ref
+ * （procurement:* / cpu-conserve 等）随 submitted:true 送进管线：这类动作已被
+ * noOp 语义在提交侧即时落终态，正常不会到达本函数；本函数对未知 ref 返回 true
+ * 只是既有的宽容兜底（宁可多等一个验证窗，也不误杀真实执行中的动作）。
  */
 function isExecutionRefActive(executionRef: string | undefined, actionType: string): boolean {
   if (!executionRef) return false;

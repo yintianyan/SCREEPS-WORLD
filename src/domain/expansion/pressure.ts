@@ -24,7 +24,15 @@ export interface ExpansionPressureInput {
   ownedRoomCount: number;
   /** 已知候选房数（从 Candidate Registry 传入）。 */
   candidateCount: number;
-  /** 是否有对手逼近信号（从 situation 传入）。 */
+  /**
+   * 是否有对手逼近信号（阶段 F / BIZ-5 起）。
+   *
+   * 信号语义：由 domain/expansion/adversary-pressure.deriveAdversaryPressure 派生——
+   * 玩家情报记录满足「敌对信号（blacklist / hasConflict / threatIndex≥60）+ 最后活动房
+   * 距任一自有房线性距离 ≤2 + 记录 freshness 非 EXPIRED + 聚合置信度非 UNKNOWN」。
+   * 三重判据全部成立才算"有对手逼近"：只有敌意不邻近、或邻近但情报已过期，
+   * 都不构成扩张侧的战略压力。
+   */
   hasAdversaryPressure: boolean;
 }
 
@@ -132,7 +140,9 @@ export function evaluateExpansionPressure(
   );
 
   // ── 6. Strategic Position ──
-  // 对手逼近 → 高战略需求。
+  // 对手逼近 → 高战略需求。输入语义见 ExpansionPressureInput.hasAdversaryPressure
+  // 的 JSDoc（BIZ-5：由 adversary-pressure 纯函数从玩家情报三重判据派生，
+  // 不再是调用方随手写的布尔位）。评分公式与权重不动——本维度只换真实信号源。
   const strategicPosition = hasAdversaryPressure ? 1 : 0;
 
   // ── 7. Infrastructure Saturation ──

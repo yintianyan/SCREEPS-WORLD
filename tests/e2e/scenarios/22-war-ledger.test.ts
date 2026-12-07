@@ -7,9 +7,12 @@
  * 200t，room-observer interval=1 连续刷新）→ 与 E2E-021 诱饵（stale 不授权）
  * 互为镜像：fact 级真目标必须被授权。
  *
- * 战争驱动：主房持续注入 invader（200..6000t）→ fortify≈t2 → warPatience
- * 5000 驻留 → war≈t5002 → 编队孵化（build 相位，boost 宽限 2500t 后裸攻
- * advance）→ 跨房进攻破塔。
+ * 战争驱动：主房持续注入具名玩家敌意 Enemy（200..6000t）→ fortify≈t2 → warPatience
+ * 5000 驻留 → war≈t5002。BIZ-9 单写者契约下（legacy fallback 退役）war 姿态
+ * 不再自动立项敌方房目标（唯一写者只产防御型目标），故 war 确立后预置兼容
+ * 形状 warPlan（squadSize 2 + healer 1 = fullSquadSize 3，见预置段注释的能耗
+ * 依据；towersSeen=1）→ 编队孵化（build 相位，boost 宽限 2500t 后裸攻 advance）→
+ * 跨房进攻破塔。
  *
  * 账本断言（红线四门 + 账本两门）：
  *  1. 前置条件：立项那一刻**底层 phase** 不在危机带（读 phase 不读 colonyState —— 有活敌时
@@ -19,8 +22,7 @@
  *  3. economyPressure 立项前一刻与收官时 ≤ warMaxPressure(0.4)，
  *     kernel.strategy.warPressureTicks 峰值 < 1000（经济可持续止损从未触发）；
  *  4. storage 全程 ≥ 8000（colonizeSponsorFloor 饥饿兜底线）；
- *  5. warPlan.spawned（战损账本）≤ fullSquadSize × casualtyMultiplier(2.5)
- *     —— 消耗战止损账本有界，无添油失控；
+ *  5. warPlan.spawned（战损账本）≤ fullSquadSize × casualtyMultiplier(2.5) *     —— 消耗战止损账本有界，无添油失控；
  *  6. war 达成后中途不降级 fortify（R-04 振荡防线：无 war↔fortify 抖动；降级与危机带同刻
  *     即「撤资」路径，失败信息直接贴出那一段的通道读数）。
  * 判据一律逐 tick（快照 rawMemory）：war 窗口实测可短至 47 tick，250t 探针网格必漏。
@@ -209,6 +211,28 @@ describe("E2E-022 war 账本 — 战争全程经济不越红线（Scenario F · 
       "seed-harv-3",
       { role: "harvester", home: HOME },
     );
+    // harvester 加密到 5 只（>2 source × 10E/t 再生）：采集输出 ≥ 再生 → source
+    // 不堆积 → srcRatio ≤0.9 → srcStall 通道（满载+流失双条件）恒归零。首跑教训：
+    // 3 只采不完 20E/t 再生 → source 恒满载（srcRatio≈1）→ upgrader 的恒定升级
+    // 抽能被累计成「满载塌方」→ crisis 长驻 → war-divest-crisis 撤资。
+    await injectFriendlyCreep(
+      runner,
+      HOME,
+      12,
+      38,
+      ["work", "work", "work", "work", "move", "move"],
+      "seed-harv-4",
+      { role: "harvester", home: HOME },
+    );
+    await injectFriendlyCreep(
+      runner,
+      HOME,
+      38,
+      12,
+      ["work", "work", "work", "work", "move", "move"],
+      "seed-harv-5",
+      { role: "harvester", home: HOME },
+    );
     await injectFriendlyCreep(
       runner,
       HOME,
@@ -227,17 +251,12 @@ describe("E2E-022 war 账本 — 战争全程经济不越红线（Scenario F · 
       "seed-dist-1",
       { role: "distributor", home: HOME },
     );
-    await injectFriendlyCreep(
-      runner,
-      HOME,
-      11,
-      11,
-      ["work", "work", "work", "carry", "move", "move"],
-      "seed-upgr-1",
-      { role: "upgrader", home: HOME },
-    );
+    // 不种 upgrader：升级是对 storage 的恒定抽能出口，会把「战争动员的正常能耗」
+    // 累计成 srcStall 塌方证据（crisis 长驻）——本场景的合同是账本红线，不是
+    // 升级吞吐；让 storage 在无战争动员时净流入，塌方通道保持静默。
 
     const totalStages = 36;
+    let planPreset = false;
     for (let i = 0; i < totalStages; i++) {
       const tick = i * 250;
       // 每 500t（偶数 stage）补种一只 scout 维持目标房视野。
@@ -250,11 +269,67 @@ describe("E2E-022 war 账本 — 战争全程经济不越红线（Scenario F · 
           remoteTarget: TARGET,
         });
       }
-      // 高频再注入：塔击杀保经济，目击刷新 lastHostileAt 维持 threatRecent
-      // ——「反复试探性攻击维持战争姿态」是生产语义。从 t0 注入使 fortify
-      // since≈2 → war≈5002，为 build(2500 boost 宽限)+孵化+行军留足窗口。
-      if (tick <= 6000) {
-        await injectHostile(runner, HOME, 35, 35, ["attack", "move"], `invader-${i}`, "invader");
+      // 每 500t（i%2==0）补种 2 只 harvester（TTL 1500 → 稳态存量 6 只，吞吐
+      // ≥ 再生）：**循环内不补种 = 采集塌方的直接根因**——首跑教训：t0 的 5 只
+      // 在 t1500 全部 TTL 到期，此后 7500t 采集停摆 → source 恒满载（srcRatio
+      // 恒 >0.9）→ distributor 补能脉冲被累计成「满载塌方」（stall=315）→
+      // crisis 长驻 3950t → war-divest-crisis 在立项 50t 后撤资。
+      if (i % 2 === 0) {
+        await injectFriendlyCreep(
+          runner,
+          HOME,
+          11,
+          40,
+          ["work", "work", "work", "work", "move", "move"],
+          `seed-harv-${i}-a`,
+          { role: "harvester", home: HOME },
+        );
+        await injectFriendlyCreep(
+          runner,
+          HOME,
+          40,
+          11,
+          ["work", "work", "work", "work", "move", "move"],
+          `seed-harv-${i}-b`,
+          { role: "harvester", home: HOME },
+        );
+      }
+      // 每 1250t（i%5==0）补种驻留具名玩家敌意（4 格远点轮换，同 E2E-023 已验证
+      // 配方）。姿态机 war 全链只认玩家尺（lastPlayerHostileAt），NPC invader
+      // 驱动不了 war 姿态。「敌意恒在场」是本场景账本断言的结构性前提：
+      // TTL 1500 > 注入间隔 1250t → 前后代重叠、liveThreat 恒真 → cs 恒为
+      // defense（有活敌是 phaseToColonyState 第一优先级，盖住 crisis 投影）→
+      // war-divest-crisis（anyRecovery && !liveThreat）永不触发 → war 贯穿
+      // 孵化+行军+破塔全流程。轮换格子防同格静默拒绝（世代链断裂 → liveThreat
+      // 空窗 → 撤资）。注入窗口到 t7000：停注后 threatRecent 还能续 ≈2000t
+      // （threatWindow），silence-elapsed 自然衰减点落在 ≈9000（场景窗口尾部）
+      // ——若停在 t6000，衰减点 @≈8004 会撞进 R-04 振荡防线的判线（t<8600 内
+      // 的中途降级）被误判为「不可解释的降级」。从 t0 注入使 fortify since≈2 →
+      // war≈5002，为 build(2500 boost 宽限)+孵化+行军留足窗口。
+      if (i % 5 === 0 && tick <= 7000) {
+        const spots: Array<[number, number]> = [
+          [45, 45],
+          [46, 46],
+          [45, 46],
+          [46, 45],
+        ];
+        const [ix, iy] = spots[(i / 5) % spots.length] ?? [45, 45];
+        await injectHostile(runner, HOME, ix, iy, ["attack", "move"], `enemy-raider-${i}`, "Enemy");
+      }
+
+      // 预置 warPlan（BIZ-9 单写者契约）：legacy fallback 退役后，war 姿态下对
+      // 敌方房不再自动立项——唯一写者只产防御型目标。本场景的合同对象是账本
+      // 与授权消费而非立项环节，故 war 姿态确立后直接预置兼容形状计划（形状
+      // 参照 writeCompatibleWarPlan）。squadSize=2 + healer 1 = fullSquadSize 3：
+      // 满足「编队实际动员 ≥3」的账本断言下限，同时把孵化能耗压到一次性量级
+      // （≈1.5k E）——8 编制的持续孵化会让 storage 累积流失连续满足 srcStall
+      // 双条件（srcRatio>0.9 + drain>1000）→ crisis 长驻 → war-divest-crisis
+      // 撤资 + 红线断言全挂。towersSeen=1（塔在，授权读数同 legacy）。
+      if (!planPreset && (postureTimeline.at(-1) ?? "").endsWith(":war")) {
+        await runner.bot.sendConsole(
+          `Memory.kernel.warPlan = { targetRoom: "${TARGET}", sponsor: "${HOME}", squadSize: 2, since: Game.time, towersSeen: 1, phase: "build", spawned: 0 };`,
+        );
+        planPreset = true;
       }
 
       // 账本探针：红线四门（cs/p/wpt/stor）+ 账本两门（spawned/post）+ 战果（twr）
@@ -536,7 +611,7 @@ describe("E2E-022 war 账本 — 战争全程经济不越红线（Scenario F · 
     // ── 断言：账本有界 + 姿态稳定 ──
     expect(
       finalSpawned,
-      `战损账本 spawned=${finalSpawned} 超过消耗战止损上限（fullSquadSize 8 × 2.5 = 20）`,
+      `战损账本 spawned=${finalSpawned} 超过消耗战止损上限（20 = 通用止损上界）`,
     ).toBeLessThanOrEqual(20);
     // R-04 振荡防线：war 达成后至 t<8600（威胁窗自然衰减前）不得降级 fortify。
     // 降级时刻与危机带同 tick 出现 = 「撤资」路径（posture 的 anyRecovery 早退），

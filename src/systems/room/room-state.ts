@@ -31,7 +31,16 @@ import {
   type HostileSnapshot,
   type RoomContext,
   type DefenseContext,
+  type PlayerIntelSummary,
 } from "../../domain/defense/threat-assessment";
+import {
+  CONFIDENCE_VALUE,
+  isTrackablePlayerOwner,
+  playerIntelEntryToRecord,
+  toPlayerIntelSummary,
+  type PlayerIntelRecord,
+} from "../../domain/defense/player-intel";
+import { getPlayerIntel } from "../intelligence";
 import { log } from "../../kernel/log";
 
 /**
@@ -620,13 +629,57 @@ function buildThreatAssessment(
     prevThreatCount,
   };
 
+  // BIZ-7：威胁源玩家情报接线。此前这里不传 playerIntel/playerIntelRecord，
+  // assessThreat 的 intelConfidence 恒 0 → war-posture 的情报门（intelConfidence<0.2）
+  // 恒触发 CONTAIN，"情报充分时才升级进攻"这条授权链从未真正生效。
+  // 接线后：有敌对信号记录的玩家会贡献非零 intelConfidence；无记录/过期记录的玩家
+  // 经 playerIntelEntryToRecord 的保守语义归 UNKNOWN → intelConfidence=0，
+  // 行为与接线前一致（缺失=保守，不重复造降级）。
+  const threatIntel = buildThreatPlayerIntel(hostiles, tick);
+
   return assessThreat({
     tick,
     hostiles,
     roomContext,
     defenseContext,
-    // playerIntel 和 remoteContext 在自有房场景不提供（扩展点）
+    playerIntel: threatIntel.summaryByOwner.size > 0 ? threatIntel.summaryByOwner : undefined,
+    playerIntelRecord: threatIntel.bestRecord,
   });
+}
+
+/**
+ * 从威胁快照提取威胁源玩家的 PlayerIntel（BIZ-7）。
+ *
+ * 每个 hostiles 里出现的可建档玩家（isTrackablePlayerOwner 排除 NPC/unknown）
+ * 查一次 intelligence 的玩家域记录（Map.get O(1)，威胁源玩家通常 ≤2）并适配为
+ * PlayerIntelRecord；同时投影 PlayerIntelSummary 填充 assessThreat 的旧消费形状
+ * （inferThreatIntent 的 FULL_ASSAULT 置信度增强分支）。
+ * playerIntelRecord 取多条中聚合置信度数值最高者——多威胁源并存时，
+ * 情报维度评估的是"对这些威胁源我们了解多少"的上界。
+ */
+function buildThreatPlayerIntel(
+  hostiles: readonly HostileSnapshot[],
+  tick: number,
+): { summaryByOwner: Map<string, PlayerIntelSummary>; bestRecord?: PlayerIntelRecord } {
+  const summaryByOwner = new Map<string, PlayerIntelSummary>();
+  let bestRecord: PlayerIntelRecord | undefined;
+  let bestValue = -1;
+  const seen = new Set<string>();
+  for (const h of hostiles) {
+    if (seen.has(h.owner)) continue;
+    seen.add(h.owner);
+    if (!isTrackablePlayerOwner(h.owner)) continue;
+    const entry = getPlayerIntel(h.owner);
+    if (!entry) continue;
+    const record = playerIntelEntryToRecord(entry, tick);
+    summaryByOwner.set(h.owner, toPlayerIntelSummary(record));
+    const value = CONFIDENCE_VALUE[record.aggregatedConfidence];
+    if (value > bestValue) {
+      bestValue = value;
+      bestRecord = record;
+    }
+  }
+  return { summaryByOwner, bestRecord };
 }
 
 /**

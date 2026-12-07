@@ -1,25 +1,31 @@
 /**
- * E2E-024 战后核验战例（Scenario F 验收 W5）— evaluateWarOutcome 只信战后
- * 新鲜 fact 级观察。
+ * E2E-024 战后核验战例（Scenario F 验收 W5）— BIZ-9 单写者契约下的战争生命周期。
  *
- * 共同骨架（E2E-023 已证稳定的 W4 配置）：主房军事化 + extension 抗闪烁 +
- * harvester 周期补种；敌房真实塔防 bot + 不可破塔（hits 100000）；invader
- * 锚每 stage 注入（mockup post-t0 TTL 语义异常 → 逐 stage 链式续命），
- * threatRecent 全程为真 → war 姿态稳定、canonical planner 实证静默
- * （W4 三次运行零 W0N1 计划）→ legacy W1N1 plan 存续。
+ * 背景（legacy fallback 退役）：Memory.kernel.warPlan 的唯一写者是
+ * war-planning-system.writeCompatibleWarPlan；war-planner 在 war 姿态下只读消费。
+ * 本骨架（E2E-023 已证稳定的 W4 配置）实证 canonical planner 对 W0N1→W1N1
+ * 永不立项（W4 三次运行零 W0N1 计划）——即 war 姿态确立后规划系统全程静默。
  *
- * it-1 未知裁决（半额冷却）：t7000 移除目标房全部 creep（scout+attackers，
- * 情报冻结 lastSeen≈7000）+ 拆除主房 spawn（无 respawn、无 squad 视野、
- * spawned 冻结 < 止损线）→ planTimeout（5001+6000=11001）→ selectWarTarget
- * 因 intel stale（age 4001 > 1500）无候选 → demobilize(REASON_NO_TARGET) →
- * outcome=unknown → 半额黑名单 10000t（naive 实现会因 towers=1 判 failure
- * 满额 20000——stale 门拦住了它）。
- * it-2 成功裁决（无黑名单）：t7000 只移除敌塔（scout 保留 → intel towers=0
- * 新鲜 fact；编队存活 idle 无战损）→ t8000 停 invader 注入 → threatRecent
- * 8000+3000=11000 衰减 → posture war→develop（~11501）→ demobilize(POSTURE)
- * → towersSeen(1) vs intelTowers(0) 新鲜 fact → outcome=success → 不进黑名单
- * （success 裁决静默无日志，正向证据走探针链）。
- */ import { describe, it, expect, afterAll } from "vitest";
+ * 共同骨架：主房军事化 + extension 抗闪烁 + harvester 周期补种；敌房真实塔防
+ * bot + 敌塔（hits 1000）；具名玩家敌意（Enemy bot 用户）每 stage 注入（存活
+ * <250t 轮换）→ lastPlayerHostileAt 持续刷新 → playerThreatRecent 永续 →
+ * war 姿态 @≈5001 达成后稳定。
+ *
+ * it-1 单写者契约 + 停滞留痕（新契约等价场景）：war 姿态 + canonical 不产出
+ * → warPlan 全程不被写入（probes 无 tgt、终态 Memory 无 warPlan）+
+ * stats.warStall 落账（count > 0、lastAt 追踪到 war 末期）——BIZ-9 下这种
+ * 停滞的唯一可见性通道。
+ * it-2 核验裁决链路保留（计划预置）：war 姿态确立后经 console 预置兼容形状
+ * warPlan（targetRoom/sponsor/squadSize/since/towersSeen/phase/spawned，形状
+ * 参照 writeCompatibleWarPlan 产出）+ 拆除主房 spawn 使编队永不物化（spawned
+ * 冻结 < 止损线、塔永不受损）→ t8000 停敌意注入 → threatRecent 衰减 →
+ * posture war→develop（~11501）→ demobilize(REASON_POSTURE) → towersSeen(1)
+ * vs intel towers=1 新鲜 fact → outcome=failure → 满额拉黑 20000t → plan
+ * 清除、冷却期内不重立项。
+ * （planTimeout→REASON_NO_TARGET 路径随 legacy 选靶退役：新契约下超期计划
+ * 继续由编队维持 / 止损 / 断供复核消费，收摊改由唯一写者或姿态翻转触发。）
+ */
+import { describe, it, expect, afterAll } from "vitest";
 import { ScenarioRunner } from "../framework";
 import { standardRoom } from "../fixtures/rooms";
 import { emptyTerrain, controller, source, mineral } from "../framework/WorldBuilder";
@@ -96,8 +102,8 @@ function parseDemob(logs: string[]): DemobEvent[] {
 }
 
 /** 共用场景骨架：主房军事化 + 敌方有主房（塔防 AI bot），withTower 控制是否
- * 注入敌塔（it-1 无塔——编制 5 降低孵化烧钱；it-2 有塔——success 裁决需要
- * towersSeen>0）。返回 runner。 */
+ * 注入敌塔（it-1 无塔——canonical 静默场景不涉及编队；it-2 有塔——failure
+ * 裁决需要 towersSeen>0 且核验时 intel towers=1）。返回 runner。 */
 async function setupWar(withTower: boolean): Promise<ScenarioRunner> {
   const runner = new ScenarioRunner();
   const targetRoom: RoomSetup = {
@@ -129,7 +135,7 @@ async function setupWar(withTower: boolean): Promise<ScenarioRunner> {
     controllerLevel: 6,
   });
   await injectEnemyRoom(runner, TARGET, "Enemy", 1);
-  // 敌方 bot 塔防 AI（真实战损源）+ 不可破塔（war 期战损引擎，无论裁决路径）。
+  // 敌方 bot 塔防 AI（真实战损源）。
   await (runner.server.server.world as any).addBot({
     username: "Enemy",
     room: TARGET,
@@ -223,9 +229,12 @@ async function runWar(
     removeTargetCreepsAt: number | null;
     removeTowerAt: number | null;
     removeSpawnAt: number | null;
-    invaderStopStage: number;
+    hostileStopStage: number;
     captureAt: number | null;
     enemyUserId?: string;
+    /** war 姿态确立后经 console 预置兼容形状 warPlan（BIZ-9 单写者契约下
+     * canonical 不产出时的测试注入口；形状参照 writeCompatibleWarPlan）。 */
+    presetPlanAtWar?: boolean;
   },
 ): Promise<{ probes: ProbeSample[]; warLogs: string[]; errors: number; posture: string[] }> {
   const probes: ProbeSample[] = [];
@@ -242,20 +251,16 @@ async function runWar(
     [44, 15],
     [44, 35],
   ];
+  let planPreset = false;
 
   for (let i = 0; i < 52; i++) {
     const tick = i * 250;
-    // 注入配方 = E2E-023 已两连绿证明的稳定组合：mortal invader 每 1250t
-    // （i%5，塔射程外轮换位，defender 快速猎杀 → count 振荡刷新 lastHostileAt
-    // → threatRecent 永续）+ harvester 每 1250t 补种（编制恒 ≥2 → bootstrap
-    // 永不发生 → anyRecovery 恒假）→ war 姿态 @≈5001 达成后稳定贯穿全窗口
-    // （W4 实证：12200t 零翻转），裁决时刻算术确定。
-    // mortal 每 stage 注入（8 位轮换，复用周期 2000t）：post-t0 注入存活
-    // <250t → 注入间隙 liveThreat 假；250t 节奏让断档窗口趋零，压住
-    // anyRecovery && !liveThreat 的 war→fortify 翻转（anyRecovery 闪烁窗口
-    // 需与断档同帧才翻转——概率压死）。每次注入 count 0→1 新增 →
-    // lastHostileAt 刷新 → threatRecent 永续。
-    const invaderSpots: Array<[number, number]> = [
+    // 注入配方：具名玩家敌意（Enemy）每 stage 注入（存活 <250t）：post-t0 注入
+    // 存活 <250t → 注入间隙 liveThreat 假；250t 节奏让断档窗口趋零，压住
+    // anyRecovery && !liveThreat 的 war→fortify 翻转。每次注入 count 0→1 新增 →
+    // lastPlayerHostileAt 刷新 → playerThreatRecent 永续 → war 姿态 @≈5001
+    // 达成后稳定贯穿全窗口。
+    const hostileSpots: Array<[number, number]> = [
       [46, 46],
       [45, 46],
       [46, 45],
@@ -265,13 +270,17 @@ async function runWar(
       [45, 47],
       [47, 45],
     ];
-    if (i < opts.invaderStopStage) {
-      const spot = invaderSpots[i % invaderSpots.length] ?? [46, 46];
+    if (i < opts.hostileStopStage) {
+      const spot = hostileSpots[i % hostileSpots.length] ?? [46, 46];
       const [ix, iy] = spot;
-      await injectHostile(runner, HOME, ix, iy, ["attack", "move"], `invader-${i}`, "invader");
+      // 具名玩家敌意注入（owner=Enemy，复用 injectEnemyRoom 创建的用户）：姿态机
+      // war 全链只认玩家敌意（lastPlayerHostileAt，room-state 按行凶者身份分尺），
+      // NPC invader 只盖 invader 尺、永远驱动不了 war 姿态（探针实证 posture 恒
+      // develop）。每 stage 注入一只存活 <250t 的玩家敌 creep → count 0→1 脉冲
+      // → lastPlayerHostileAt 每 250t 刷新 → playerThreatRecent 永续。
+      await injectHostile(runner, HOME, ix, iy, ["attack", "move"], `enemy-raider-${i}`, "Enemy");
     }
-    // scout 每 500t 补种（it-1 在 removeTargetCreepsAt 后停种——移除+停种
-    // 双管齐下情报才真正冻结，否则补种持续保鲜 → 核验时 intel 新鲜）。
+    // scout 每 500t 补种（保鲜目标房 intel——核验时点必须 fresh fact）。
     if (i % 2 === 0 && (opts.removeTargetCreepsAt === null || tick < opts.removeTargetCreepsAt)) {
       const spot = scoutSpots[(i / 2) % scoutSpots.length] ?? [45, 25];
       const [sx, sy] = spot;
@@ -326,6 +335,24 @@ async function runWar(
         level: 0,
       });
     }
+    // 预置 warPlan（it-2）：必须在拆除主房 spawn **之后**（同一 stage 顺序保证）
+    // 且 war 姿态已确立。原因：spawn 在则会真实孵化编队去拆塔——敌塔 hits 仅
+    // 1000，塔被打掉后 intel towers 翻 0 会把裁决污染成 success。拆 spawn 后
+    // 补员请求无处可孵（编队永不物化）→ spawned 冻结 < 止损线（squadSize 2 +
+    // healer 1 → spawned ≤3，止损阈值 (2+1)×2.5=7.5）→ 目标房结构不受损 →
+    // 裁决时点 intel towers=1 新鲜 fact。
+    if (
+      opts.presetPlanAtWar &&
+      !planPreset &&
+      opts.removeSpawnAt !== null &&
+      tick >= opts.removeSpawnAt &&
+      (posture.at(-1) ?? "").endsWith(":war")
+    ) {
+      await runner.bot.sendConsole(
+        `Memory.kernel.warPlan = { targetRoom: "${TARGET}", sponsor: "${HOME}", squadSize: 2, since: Game.time, towersSeen: 1, phase: "build", spawned: 0 };`,
+      );
+      planPreset = true;
+    }
     await runner.bot.sendConsole(
       'console.log("PROBE t=" + Game.time + " post=" + Memory.kernel.strategy?.posture +' +
         ' " spawned=" + Memory.kernel.warPlan?.spawned + " tgt=" + Memory.kernel.warPlan?.targetRoom +' +
@@ -348,29 +375,112 @@ async function runWar(
   return { probes, warLogs, errors, posture };
 }
 
-describe("E2E-024 战后核验 — demobilize 全链路核验与 intel 状态一致（Scenario F · W5）", () => {
+describe("E2E-024 战后核验 — BIZ-9 单写者契约下的战争生命周期（Scenario F · W5）", () => {
   const runners: ScenarioRunner[] = [];
 
   afterAll(async () => {
     for (const r of runners) await r.teardown();
   });
 
-  it("战后核验全链路：demobilize 触发 → evaluateWarOutcome 按核验时点 intel 裁决 → failure 满额拉黑", async () => {
-    // 有塔敌房（towersSeen=1 入 plan）+ 全程 scout 保鲜（核验时点 intel
-    // 必然 fresh fact towers=1——塔未破 → outcome=failure → 满额拉黑）。
-    // 本场景证明的合同（W5）：demobilize 是唯一核验入口，evaluateWarOutcome
-    // 只消费核验时点的 intel（confidenceAt 非 fact 一律降级 unknown——
-    // 单测层覆盖 stale/never-seen → unknown 半额、tower 摧毁 → success
-    // 无黑名单分支；E2E 构造「战后情报失明」与编队视野保鲜动力学冲突，
-    // 登记为结构限制，见 STATUS W5 行）。
+  it("单写者契约：war 姿态 + canonical 不产出 → warPlan 不写入且 stats.warStall 落账", async () => {
+    // 新契约等价场景（替代原「canonical 静默 → legacy plan 存续」依赖）：
+    // 骨架实证 canonical planner 对 W1N1 永不立项 → war 姿态确立后 war-planner
+    // 每个 interval 都处于「无计划且无同 tick 新鲜 cache」状态 → 只等待不写入
+    // （BIZ-9：不兜底选目标），停滞经 recordWarStall 留痕 stats.warStall。
+    const runner = await setupWar(false);
+    runners.push(runner);
+    // 敌意注入 30 stage（至 t7250）维持 playerThreatRecent：war 姿态达成后
+    // war-planner 每个 interval 都处于「无计划且无同 tick 新鲜 cache」状态 →
+    // 只等待不写入（BIZ-9：不兜底选目标），停滞经 recordWarStall 留痕。
+    // war 窗口可能因经济/压力分支提前收束（实测 war@≈3251 达成、@≈6141 收束）
+    // ——停滞窗口末期以**实际观测到的 war 样本**为锚，不硬编码 tick。
+    const { probes, errors, posture } = await runWar(runner, {
+      removeTargetCreepsAt: null,
+      removeTowerAt: null,
+      removeSpawnAt: null,
+      hostileStopStage: 30,
+      captureAt: null,
+    });
+
+    console.log(`[soak-evidence] w5-stall posture: ${posture.join(" | ")}`);
+
+    // 前置：war 姿态确实达成（骨架有效性）。
+    const warFirstIdx = posture.findIndex(p => p.endsWith(":war"));
+    expect(
+      warFirstIdx,
+      `war 姿态未达成（骨架回归）——停滞场景前提不成立：\n${posture.join(", ")}`,
+    ).toBeGreaterThanOrEqual(0);
+    const warTick = (warFirstIdx + 1) * 250;
+    // war 窗口实际终点：最后一个 war 姿态样本（样本 i 的读数 tick = (i+1)*250）。
+    let lastWarTick = warTick;
+    for (let i = posture.length - 1; i > warFirstIdx; i--) {
+      if (posture[i]!.endsWith(":war")) {
+        lastWarTick = (i + 1) * 250;
+        break;
+      }
+    }
+
+    // 单写者契约：canonical 静默 → warPlan 全程不被写入。
+    const planAppeared = probes.find(s => s.targetRoom === TARGET);
+    expect(
+      planAppeared,
+      `warPlan 被写入（违反单写者契约——canonical 静默场景下不应有写入者）：\n${posture.join(", ")}`,
+    ).toBeUndefined();
+    expect(
+      probes.every(s => s.spawned === -1),
+      `warPlan.spawned 被写入——单写者契约被破坏`,
+    ).toBe(true);
+    // 终态内存硬断言（比 probe 更直接）。
+    const finalMem = await runner.bot.getMemory();
+    expect(finalMem?.kernel?.warPlan, `终态 Memory.kernel.warPlan 应为 undefined`).toBeUndefined();
+
+    // 停滞留痕：recordWarStall 落账 stats.warStall = { count, lastAt }。
+    const warStall = finalMem?.kernel?.stats?.warStall;
+    expect(
+      warStall,
+      `stats.warStall 未落账——war-planner 停滞不可见（BIZ-9 可观测性缺失）`,
+    ).toBeDefined();
+    expect(
+      warStall!.count,
+      `warStall.count=${warStall!.count} 应 >0——war 姿态下停滞未被记录`,
+    ).toBeGreaterThan(0);
+    expect(
+      warStall!.lastAt,
+      `warStall.lastAt=${warStall!.lastAt} 应 ≥ war 确立 tick ${warTick}`,
+    ).toBeGreaterThanOrEqual(warTick);
+    // lastAt 追踪到停滞窗口末期：war 收束发生在最后一个 war 样本之后的 250t
+    // 采样间隙内，收束前最后一次落账 ≥ 最后 war 样本读数 tick。
+    expect(
+      warStall!.lastAt,
+      `warStall.lastAt=${warStall!.lastAt} 应追踪到 war 窗口末期（≥${lastWarTick}）`,
+    ).toBeGreaterThanOrEqual(lastWarTick);
+    // 同 tick 节流（BIZ-9 可观测性契约）：war-planner interval=10 每 interval 至多
+    // 记 1 次 → count ≤ 窗口 tick 数 / 10。缓冲 40 覆盖 war 达成判定与实际首记之间
+    // 的采样粒度差（≤250t/10=25）+ 节拍相位差。
+    const stallWindowTicks = warStall!.lastAt - warTick;
+    expect(
+      warStall!.count,
+      `warStall.count=${warStall!.count} 超过节流上界 ${Math.floor(stallWindowTicks / 10) + 40} ` +
+        `（窗口 ${stallWindowTicks}t）——同 tick 节流失效或重复计数`,
+    ).toBeLessThanOrEqual(Math.floor(stallWindowTicks / 10) + 40);
+    expect(errors, `全程检测到 JS 错误 ${errors} 条`).toBe(0);
+  }, 1200000);
+
+  it("核验裁决链路：预置 warPlan → posture 翻转触发 demobilize → evaluateWarOutcome 判 failure 满额拉黑", async () => {
+    // 有塔敌房（预置 towersSeen=1）+ 全程 scout 保鲜（核验时点 intel 必然
+    // fresh fact towers=1——塔未受损 → outcome=failure → 满额拉黑）。
+    // demobilize 触发路径（新契约）：敌意注入停 @t8000 → threatRecent 衰减 →
+    // posture war→develop → war-planner 姿态分支收摊（REASON_POSTURE=0）。
+    // 预置 plan + 拆 spawn 双保险保证核验时点世界状态确定性（见 runWar 内注释）。
     const runner = await setupWar(true);
     runners.push(runner);
     const { probes, warLogs, errors, posture } = await runWar(runner, {
       removeTargetCreepsAt: null,
       removeTowerAt: null,
-      removeSpawnAt: null,
-      invaderStopStage: 52,
+      removeSpawnAt: 5500,
+      hostileStopStage: 32,
       captureAt: null,
+      presetPlanAtWar: true,
     });
 
     const firstPlan = probes.find(s => s.targetRoom === TARGET);
@@ -384,12 +494,21 @@ describe("E2E-024 战后核验 — demobilize 全链路核验与 intel 状态一
     );
     console.log(`[soak-evidence] w5-outcome posture: ${posture.join(" | ")}`);
 
-    // 前置：war 立项 + 核验发生。
-    expect(firstPlan, `未立项 warPlan：\n${posture.join(", ")}`).toBeDefined();
+    // 前置：预置计划被消费（war 姿态下 probe 读到 tgt）+ 核验发生。
+    expect(
+      firstPlan,
+      `预置 warPlan 未生效（war 姿态未达成或预置时机失败）：\n${posture.join(", ")}`,
+    ).toBeDefined();
     expect(
       verdict,
-      `未观测到 W1N1 核验事件（止损/姿态翻转/planTimeout 任一路径都应触发 demobilize）：\n${warLogs.join("\n")}`,
+      `未观测到 W1N1 核验事件（姿态翻转/止损/黑名单任一路径都应触发 demobilize）：\n${warLogs.join("\n")}`,
     ).toBeDefined();
+    // 收摊由姿态翻转触发（reason=0 POSTURE）——canonical 覆盖预置计划会先走
+    // TARGET_SWITCH(5) recall 且无 demobilize 日志，此断言同时是单写者旁证。
+    expect(
+      verdict!.reason,
+      `收摊原因 reason=${verdict!.reason} ≠ 0（POSTURE）——预置计划被其他路径收摊`,
+    ).toBe(0);
     // 核验 = failure（核验时点 fresh fact towers=1——塔未破不判胜）。
     expect(
       verdict!.outcome,
@@ -412,7 +531,7 @@ describe("E2E-024 战后核验 — demobilize 全链路核验与 intel 状态一
     // 核验后 plan 清除（收摊执行）。
     const planGone = afterVerdict.filter(s => s.targetRoom !== TARGET);
     expect(planGone.length, `核验后 warPlan 未清除——收摊未执行`).toBeGreaterThan(0);
-    // 冷却期内不重立项。
+    // 冷却期内不重立项（canonical 静默 + 黑名单双保险）。
     const rePlanned = afterVerdict.some(s => s.targetRoom === TARGET);
     expect(rePlanned, `黑名单冷却期内 ${TARGET} 被重新立项——冷却失效`).toBe(false);
     expect(errors, `全程检测到 JS 错误 ${errors} 条`).toBe(0);

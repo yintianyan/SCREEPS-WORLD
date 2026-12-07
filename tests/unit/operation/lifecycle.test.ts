@@ -100,7 +100,7 @@ describe("Operation Retry", () => {
   });
 
   it("超过 maxRetries 时 retry 失败", () => {
-    let op = createOperation("W1N1", "W2N1", "energy", 1000, 1, TICK + 2000, TICK, 2);
+    let op = createOperation("W1N1", "W2N1", "energy", 1000, 1, TICK + 2000, TICK, undefined, 2);
     op = markBlocked(op, TICK, "test1").op;
     op = retryFromBlocked(op, TICK + 100).op;
     expect(op.retries).toBe(1);

@@ -474,8 +474,12 @@ export interface SupplyDemand {
   readonly resource: string;
   /** 需求数量。 */
   readonly amount: number;
-  /** 目标房间。 */
-  readonly targetRoom: string;
+  /**
+   * 补给送达房 = sponsor 储备（编队从 home 出发，物资先入 sponsor 库存），
+   * 非前线交付 —— 前线消耗由编队自行携带完成。命名与语义严格对齐：
+   * sponsor 储备场景下字段名与统计口径都不得表述为"前线交付"。
+   */
+  readonly deliveryRoom: string;
   /** 优先级（0-3，0 最高）。 */
   readonly priority: 0 | 1 | 2 | 3;
   /** 产生 tick。 */

@@ -1,71 +1,11 @@
 /**
- * 战争目标选择 — war 姿态授权之下的纯函数执行决策。
+ * 战争执行侧纯函数 — 治疗配比 / 波次相位 / boost 门禁 / 战损止损 / 核弹判定 / 战果核验。
  *
- * LEGACY_COMPATIBILITY_ONLY：
- *   selectWarTarget / decideSquadSize 是 Legacy 路径。
- *   planMilitaryOperation()（domain/military/war-planning.ts）是 Canonical 路径。
- *   war-planner.ts 仅在 a5ForceReq 不存在时 fallback 到本模块。
- *   删除条件：当 war-planning-system 完全接管 WarPlan 产出后，
- *   本模块可安全删除（包括 war-planner.ts 中的 import 与 fallback 分支）。
+ * BIZ-9 单写者收敛：Legacy 选靶（selectWarTarget/decideSquadSize）已随 war-planner
+ * 的 fallback 写入一并删除 —— WarPlan 的唯一产地是 planMilitaryOperation()
+ * （domain/military/war-planning.ts）+ war-planning-system 的 writeCompatibleWarPlan
+ * 兼容投影；war-planner 对本模块只取无状态的执行侧判定。
  */
-import type { RoomKind } from "../intel";
-import { roomLinearDistance } from "../remote/targeting";
-
-export interface WarTargetCandidate {
-  roomName: string;
-  /** 情报所属的 home 房（代孵候选）。 */
-  home: string;
-  kind: RoomKind;
-  owner: string | undefined;
-  lastSeen: number;
-  towers: number | undefined;
-  pathCost: number | undefined;
-  /** 已被我方占用（己方殖民地 / 远矿 / 扩张目标）— 不打自己正在用的房。 */
-  occupied: boolean;
-}
-
-export interface WarTargetInput {
-  tick: number;
-  myUsername: string;
-  candidates: readonly WarTargetCandidate[];
-  /** 情报新鲜度窗口（tick）。 */
-  freshness: number;
-  /** 目标 tower 数上限（≥ 此值不可攻击）。 */
-  maxTowers: number;
-  /** 战争失败目标黑名单（房名 → 冷却到期 tick）。冷却期内的候选直接剔除。 */
-  blacklist?: Readonly<Record<string, number>>;
-}
-
-export interface WarTarget {
-  roomName: string;
-  /** 代孵 sponsor 房（通勤最近的 home）。 */
-  sponsor: string;
-  towersSeen: number;
-  distance: number;
-}
-
-export function selectWarTarget(input: WarTargetInput): WarTarget | undefined {
-  let best: WarTarget | undefined;
-  for (const c of input.candidates) {
-    if (c.kind !== "normal") continue;
-    if (!c.owner || c.owner === input.myUsername) continue;
-    if (input.tick - c.lastSeen > input.freshness) continue;
-    if ((c.towers ?? 0) >= input.maxTowers) continue;
-    if (c.occupied) continue;
-    // 失败目标黑名单 — 冷却期内不重选（避免「打不过 → 收摊 → 再选 → 再送」）。
-    if (input.blacklist && (input.blacklist[c.roomName] ?? 0) > input.tick) continue;
-    const distance = c.pathCost ?? roomLinearDistance(c.home, c.roomName);
-    if (best === undefined || distance < best.distance) {
-      best = { roomName: c.roomName, sponsor: c.home, towersSeen: c.towers ?? 0, distance };
-    }
-  }
-  return best;
-}
-
-/** 编队规模：base + 有塔目标追加 perTower 攻击者分摊塔伤。 */
-export function decideSquadSize(towersSeen: number, base: number, perTower: number): number {
-  return base + (towersSeen > 0 ? perTower : 0);
-}
 
 /**
  * 治疗编制（heal-tank）：每 ratio 个编制位配 1 个 healer，向上取整且至少 1。

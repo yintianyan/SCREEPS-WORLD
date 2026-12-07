@@ -5,7 +5,6 @@ import type { Priority, System, TickContext } from "../../kernel/contracts";
 import { EventKind } from "../../kernel/event-log";
 import {
   decideHealerCount,
-  decideSquadSize,
   evaluateBoostGate,
   evaluateWarOutcome,
   isAttritionLost,
@@ -13,14 +12,11 @@ import {
   NUKE_ENERGY_COST,
   NUKE_GHODIUM_COST,
   NUKE_LANDING_TIME,
-  selectWarTarget,
   shouldLaunchNuke,
   type WarOutcome,
-  type WarTargetCandidate,
-  type WarTargetInput,
 } from "../../domain/war/planning";
 import { roomLinearDistance } from "../../domain/remote/targeting";
-import { getRoomIntel, queryRoomIntel, intelActionUsable, intelConfidence } from "../intelligence";
+import { getRoomIntel, intelActionUsable, intelConfidence } from "../intelligence";
 import {
   countPending,
   hasRequest,
@@ -31,13 +27,13 @@ import {
 } from "../../domain/spawn/queue";
 import { selectBody } from "../../config/bodies";
 import { querySquad, globalCache, bumpEnergyCounter } from "../../kernel/global-cache";
+import { recordWarStall } from "../../kernel/memory";
 import { log } from "../../kernel/log";
 
 /** 收摊原因编码（WarOutcome 事件 d[2]）。 */
 const REASON_POSTURE = 0;
 const REASON_ATTRITION = 1;
 const REASON_NO_TARGET = 2;
-const REASON_PLAN_TIMEOUT = 3;
 /** 情报断供超容忍：承诺不得长期越过证据（见 run() 内的存续期复核）。 */
 const REASON_INTEL_STALE = 4;
 /** 换目标（由 war-planning-system 在覆写兼容计划前调用）。
@@ -69,49 +65,23 @@ export const warPlannerSystem: System = {
     // 休战期：战损止损后整军休战 — 黑名单只挡单目标，
     // 休战闸挡「A 止损 → 立刻打 B → 再止损 → 打 C」的跨目标添油循环。
     if ((Memory.kernel?.warStandDownUntil ?? 0) > ctx.tick) return;
-    // 1. 维护战争计划：无计划 / 计划超期 → 重新选目标。
-    //    修复：war-planning-system 现已声明 recoveryEligible（war 姿态下 Recovery tier
-    //    仍运行），会通过 writeCompatibleWarPlan 写入 Memory.kernel.warPlan + a5ForceReq。
-    //    以下 LEGACY_COMPATIBILITY_ONLY fallback 路径（selectWarTarget/decideSquadSize）
-    //    只在 war-planning-system 因异常/safeRun 报错跳过时作为最终安全网——
-    //    不再产生编制震荡（war-planning-system 下次运行会覆盖）。
-    //    退役条件：war-planning-system 稳定运行 + recoveryEligible 生效后，此块可安全删除。
+    // 1. 维护战争计划 —— BIZ-9 单写者契约：Memory.kernel.warPlan 的唯一写者是
+    //    war-planning-system.writeCompatibleWarPlan（同 tick 先落 globalCache.warPlanCache），
+    //    本系统只读消费。规划系统本 tick 未产出（异常被 safeRun 吞掉 / 漏斗关闭 /
+    //    no sponsor）时**不兜底选目标、不写、只等待** —— 编队维持依赖计划存在，
+    //    计划缺席时本轮自然空转；这种停滞没有别的读数可见，经 recordWarStall 留痕。
+    //    计划超期（planTimeout）不再是重选触发器：legacy 选靶已随 fallback 一并退役，
+    //    超期计划继续由下方的编队维持 / 止损 / 断供复核消费，换目标由唯一写者改判
+    //    （writeCompatibleWarPlan 换目标前会先 demobilize 收摊）。
     const existing = Memory.kernel?.warPlan;
-    const needSelect = !existing || ctx.tick - existing.since > CONFIG.war.planTimeout;
-    if (needSelect) {
-      // 检查 war-planning-system 是否已在本 tick 产出了新鲜 WarPlan
+    if (!existing) {
+      // 规划系统是否已在本 tick 产出了新鲜 WarPlan（cache 与兼容写入成对落笔）。
       const warPlanCache = globalCache().warPlanCache;
-      if (warPlanCache && warPlanCache.tick === ctx.tick && warPlanCache.plan) {
-        // war-planning-system 已产出 WarPlan 并通过 writeCompatibleWarPlan 写入 Memory.kernel.warPlan。
-        // 重新读取——existing 可能已被更新。
-        // 不走 Legacy fallback，直接进入编队维持逻辑。
-      } else {
-        // LEGACY_COMPATIBILITY_ONLY fallback：war-planning-system 未运行或未产出 WarPlan。
-        // 此路径产出的 squadSize 会被 war-planning-system 的 a5ForceReq 在运行时覆盖。
-        const next = selectWarTarget(buildTargetInput(ctx.tick));
-        if (!next) {
-          demobilize(ctx.tick, REASON_NO_TARGET);
-          return;
-        }
-        const keep = existing && existing.targetRoom === next.roomName;
-        if (!keep) demobilize(ctx.tick, REASON_PLAN_TIMEOUT);
-        if (!Memory.kernel) Memory.kernel = {};
-        Memory.kernel.warPlan = {
-          targetRoom: next.roomName,
-          sponsor: next.sponsor,
-          squadSize: decideSquadSize(
-            next.towersSeen,
-            CONFIG.war.squadBase,
-            CONFIG.war.squadPerTower,
-          ),
-          since: ctx.tick,
-          towersSeen: next.towersSeen,
-          phase: keep && existing!.phase ? existing!.phase : "build",
-          spawned: keep ? (existing!.spawned ?? 0) : 0,
-          spawnedKeys: keep ? existing!.spawnedKeys : undefined,
-        };
-      }
-      // T3: 声明战争期望 — 预期 500 tick 内达成目标或可探失
+      const hasFreshPlan =
+        warPlanCache !== undefined &&
+        warPlanCache.tick === ctx.tick &&
+        warPlanCache.plan !== undefined;
+      if (!hasFreshPlan) recordWarStall(ctx.tick);
     }
 
     // NEW-01 修复：去掉双重非空断言，安全访问 warPlan。
@@ -153,13 +123,9 @@ export const warPlannerSystem: System = {
     //    与 healerCount 同理；编队成员由 lab-system 在 build 相位经 boost 链强化。
     //    从全局编队索引取子集，替代独立全量遍历 Game.creeps。
     //
-    //    集成：当 a5ForceReq 存在时（war-planning-system 写入），
-    //    使用能力推导的编队需求替代旧 decideSquadSize/decideHealerCount。
-    //    LEGACY_COMPATIBILITY_ONLY：当 a5ForceReq 不存在时（war-planning-system 未运行），
-    //    fallback 到 decideHealerCount(plan.squadSize)。
-    //    不产生新决策——plan.squadSize 已在 needSelect 块中由 Legacy 路径决定。
-    //    删除条件：当 war-planning-system 完全接管后，a5ForceReq 永远存在，
-    //    fallback 分支永远不会执行，可安全删除。
+    //    集成：a5ForceReq 存在时（唯一写者 war-planning-system 的运行时投影）使用
+    //    能力推导的编队需求；不存在时（部署前存量计划）退回 decideHealerCount(plan.squadSize)。
+    //    不产生新决策 —— squadSize 由唯一写者的兼容投影给出。
     const a5 = plan.a5ForceReq;
     const attackerTarget = a5 ? a5.attacker : plan.squadSize;
     const healerCount = a5
@@ -441,6 +407,8 @@ export function demobilize(tick: number, reason: number): void {
     "POSTURE",
     "ATTRITION",
     "NO_TARGET",
+    // 编码 3（PLAN_TIMEOUT）随 legacy 选靶退役（BIZ-9）：索引即事件协议，不重排，
+    // 仅作历史事件解码保留。
     "PLAN_TIMEOUT",
     "INTEL_STALE",
     "TARGET_SWITCH",
@@ -527,59 +495,4 @@ function pruneNukeLedger(tick: number): void {
     else ledger[target] = live;
   }
   if (Object.keys(ledger).length === 0) delete Memory.kernel!.nukesInFlight;
-}
-
-/** 从内存采集战争目标候选（世界可见态 → 纯函数输入）。 */
-function buildTargetInput(tick: number): WarTargetInput {
-  // 占用集合：我方殖民地 / 远矿运营目标 / 当前扩张目标 — 不打自己正在用的房。
-  const occupied = new Set<string>();
-  for (const rn of Object.keys(Game.rooms)) {
-    if (Game.rooms[rn]?.controller?.my) occupied.add(rn);
-  }
-  for (const rn of Object.keys(Memory.rooms)) {
-    const ops = Memory.rooms[rn]?.remoteOps;
-    if (ops) {
-      for (const target of Object.keys(ops)) {
-        if (ops[target] && ops[target]!.state !== "abandoned") occupied.add(target);
-      }
-    }
-  }
-  const expansionTarget = Memory.kernel?.expansion?.target;
-  if (expansionTarget) occupied.add(expansionTarget);
-
-  // 我方用户名（首个自有房 controller owner）— 用于排除假冒目标。
-  let myUsername = "";
-  for (const rn of Object.keys(Game.rooms)) {
-    const room = Game.rooms[rn];
-    if (room?.controller?.my && room.controller.owner) {
-      myUsername = room.controller.owner.username;
-      break;
-    }
-  }
-
-  const candidates: WarTargetCandidate[] = [];
-  for (const e of queryRoomIntel()) {
-    // 授权硬门槛（fact 级 + 年龄上限）：stale/inferred 不作为战争目标来源，
-    // 其合法用途是触发两段式侦察。freshness 内但超威胁短窗的 intel 同样拒绝。
-    if (!intelActionUsable(e.subject, tick, CONFIG.war.targetFreshness)) continue;
-    candidates.push({
-      roomName: e.subject,
-      home: e.observedBy,
-      kind: e.payload.kind,
-      owner: e.payload.owner,
-      lastSeen: e.observedAt,
-      towers: e.payload.towers,
-      pathCost: e.payload.pathCost,
-      occupied: occupied.has(e.subject),
-    });
-  }
-
-  return {
-    tick,
-    myUsername,
-    candidates,
-    freshness: CONFIG.war.targetFreshness,
-    maxTowers: CONFIG.war.maxTowers,
-    blacklist: Memory.kernel?.warBlacklist,
-  };
 }

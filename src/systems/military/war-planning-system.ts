@@ -15,12 +15,18 @@ import type { TargetCandidate } from "../../domain/military/target-selection";
 import { queryRoomIntel, intelActionUsable } from "../intelligence";
 import type { ThreatAssessment } from "../../domain/defense/threat-assessment";
 import type { TerrainContext } from "../../domain/defense/terrain-context";
-import type { PlayerIntelRecord } from "../../domain/defense/player-intel";
 import type { MultiDimensionalConfidence } from "../../domain/defense/confidence";
 import type { CombatPower } from "../../domain/combat/capability";
 import { EventKind } from "../../kernel/event-log";
 import { log } from "../../kernel/log";
 import { roomLinearDistance } from "../../domain/remote/targeting";
+import {
+  computeFreshness,
+  isTrackablePlayerOwner,
+  playerIntelEntryToRecord,
+  type PlayerIntelRecord,
+} from "../../domain/defense/player-intel";
+import { getPlayerIntel } from "../intelligence";
 import { demobilize, REASON_TARGET_SWITCH } from "./war-planner";
 
 // ═══════════════════════════════════════════════════════════
@@ -31,9 +37,9 @@ export const warPlanningSystem: System = {
   name: "war-planning",
   priority: 2 as Priority,
   interval: CONFIG.war.interval,
-  // 修复：war 姿态下必须运行——否则 Recovery tier 跳过 war-planning-system，
-  // war-planner 的 Legacy fallback 路径会产出不一致的编制（decideSquadSize vs a5ForceReq），
-  // 导致编队在两套逻辑间震荡。
+  // 修复：war 姿态下必须运行——Recovery tier 不再跳过本系统。本系统同时是
+  // warPlan 的唯一写者（BIZ-9 单写者契约）：这里被跳过，war 姿态就会停滞
+  // （无计划、编队建立不起来，唯一可见性是 stats.warStall）。
   recoveryEligible: () => Memory.kernel?.strategy?.posture === "war",
 
   run(ctx: TickContext): void {
@@ -216,7 +222,15 @@ function buildWarPlanningInput(
         }, threatAssessments[0]!)
       : undefined;
 
-  const playerIntel: PlayerIntelRecord | undefined = undefined; // PlayerIntel 系统
+  // BIZ-7：威胁源玩家情报接线（原 `= undefined` 占位）。
+  // 从最高威胁房的可见敌对 creep 解析玩家 owner，经 intelligence 的玩家域记录
+  // 适配为 PlayerIntelRecord。注意真正的授权链生效点是 threat assessment 的
+  // 生产侧（room-state.buildThreatAssessment → multiConfidence.intelConfidence →
+  // 下面的 confidence 字段）；本字段是 WarPlanningInput.playerIntel 的消费位
+  // （evaluateWarPosture 类型已声明），数据先就位，消费开放时采集链无需再动。
+  // 找不到可建档玩家（NPC 威胁 / 无情报 / 档案过期或无置信度）时保持 undefined
+  // —— 缺失=保守，威胁评估按无情报处理。
+  const playerIntel = resolveThreatSourceRecord(maxThreat?.roomName, ctx, tick);
   const confidence: MultiDimensionalConfidence | undefined = maxThreat?.assessment.multiConfidence;
 
   // 是否有活跃 Operation
@@ -252,6 +266,45 @@ function buildWarPlanningInput(
 // ═══════════════════════════════════════════════════════════
 // 3. 目标候选采集
 // ═══════════════════════════════════════════════════════════
+
+/**
+ * 解析最高威胁房的威胁源玩家情报（BIZ-7）。
+ *
+ * 数据源：ctx.snapshots() 里与受威胁房名匹配的快照的 threatCreeps —— 本拍可见
+ * 的敌对 creep 是"威胁来源玩家"的权威信号（ThreatAssessment.sources 只记类别
+ * 不记名字，无法从 assessment 反查 owner）。第一个可建档玩家（isTrackablePlayerOwner
+ * 排除 Invader / Source Keeper / unknown）经 intelligence 玩家域记录适配为
+ * PlayerIntelRecord。
+ *
+ * 保守过滤（缺失=保守）：无档案、记录级已过期（computeFreshness=EXPIRED，>10000t
+ * 无任何观测）、或聚合置信度 UNKNOWN（无有效敌对证据，只是"被看见过"）的玩家，
+ * 一律返回 undefined —— 战争决策输入按"无情报"处理，绝不把陈旧/无置信档案当成
+ * 活跃威胁源（这正是 BIZ-7 要防的"误用陈旧情报"）。与 room-state 生产侧的
+ * decay→UNKNOWN→intelConfidence=0 口径一致。
+ */
+function resolveThreatSourceRecord(
+  threatRoom: string | undefined,
+  ctx: TickContext,
+  tick: number,
+): PlayerIntelRecord | undefined {
+  if (!threatRoom) return undefined;
+  for (const snap of ctx.snapshots()) {
+    if (snap.roomName !== threatRoom) continue;
+    for (const creep of snap.threatCreeps) {
+      const owner = creep.owner?.username ?? "";
+      if (!isTrackablePlayerOwner(owner)) continue;
+      const entry = getPlayerIntel(owner);
+      if (!entry) return undefined;
+      const record = playerIntelEntryToRecord(entry, tick);
+      const isRecordFresh = computeFreshness(tick - record.lastUpdated) !== "EXPIRED";
+      const hasUsableConfidence = record.aggregatedConfidence !== "UNKNOWN";
+      if (!isRecordFresh || !hasUsableConfidence) return undefined;
+      return record;
+    }
+    return undefined;
+  }
+  return undefined;
+}
 
 /**
  * 采集战争目标候选。

@@ -161,7 +161,7 @@ describe("Carrier Full Chain — 完整链路", () => {
 
   describe("失败恢复链路: blocked → retry → ready → running", () => {
     it("blocked → retryFromBlocked → ready（重试一次）", () => {
-      let op = createOperation("W1N1", "W2N1", "energy", 1000, 1, DEADLINE, TICK, 3);
+      let op = createOperation("W1N1", "W2N1", "energy", 1000, 1, DEADLINE, TICK, undefined, 3);
       op = markReady(op, TICK).op;
       op = markRunning(op, TICK).op;
 
@@ -179,7 +179,7 @@ describe("Carrier Full Chain — 完整链路", () => {
 
     it("maxRetries → failed → reservation 释放", () => {
       let table: ReservationTable = new Map();
-      let op = createOperation("W1N1", "W2N1", "energy", 1000, 1, DEADLINE, TICK, 2);
+      let op = createOperation("W1N1", "W2N1", "energy", 1000, 1, DEADLINE, TICK, undefined, 2);
 
       op = markReady(op, TICK).op;
       table = createReservation(table, op.id, "W1N1", "W2N1", 1000, TICK);

@@ -74,6 +74,22 @@ function setLiveSquad(attackers: number, healers = 0, boosted = 0): void {
   syncSquadIndex();
 }
 
+/** 预置一条既有战争计划（BIZ-9 单写者：warPlan 唯一写者是 war-planning-system 的
+ * writeCompatibleWarPlan，本文件只测 war-planner 的消费侧，不再断言"发布"）。
+ * 不带 a5ForceReq = 部署前存量计划形态：编制走 squadSize + decideHealerCount 口径。 */
+function seedWarPlan(overrides: Record<string, any> = {}): void {
+  (globalThis as any).Memory.kernel.warPlan = {
+    targetRoom: "W6N4",
+    sponsor: "W7N4",
+    squadSize: 3,
+    since: 900,
+    towersSeen: 0,
+    phase: "build",
+    spawned: 0,
+    ...overrides,
+  };
+}
+
 /** 读取 WarOutcome 事件（kind=23）列表。 */
 function warOutcomeEvents(): any[] {
   const events = (globalThis as any).eventBuffer?.events ?? [];
@@ -81,14 +97,16 @@ function warOutcomeEvents(): any[] {
 }
 
 describe("姿态消费与编队孵化", () => {
-  it("war 姿态 + 合法目标 → 发布 warPlan（build 相位）并推 attacker + healer 首请求", () => {
+  it("war 姿态 + 既有计划 → 按 build 相位推 attacker + healer 首请求（不覆写计划）", () => {
     (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
     setupHome();
     setPosture("war");
+    seedWarPlan();
 
     warPlannerSystem.run(mockContext(mockSnapshot()));
 
     const plan = (globalThis as any).Memory.kernel.warPlan;
+    // 消费侧只读：计划的归属字段保持唯一写者写入的原值。
     expect(plan.targetRoom).toBe("W6N4");
     expect(plan.sponsor).toBe("W7N4");
     expect(plan.squadSize).toBe(3); // 无 tower 基数 3
@@ -107,6 +125,7 @@ describe("姿态消费与编队孵化", () => {
     (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
     setupHome();
     setPosture("war");
+    seedWarPlan();
 
     const ctx = mockContext(mockSnapshot());
     warPlannerSystem.run(ctx);
@@ -130,6 +149,7 @@ describe("姿态消费与编队孵化", () => {
     (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
     setupHome();
     setPosture("war");
+    seedWarPlan();
     // 编制 = squadSize 3 + healer 2 = 5（合计口径）。
     setLiveSquad(3, 2);
 
@@ -145,6 +165,7 @@ describe("姿态消费与编队孵化", () => {
     (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
     setupHome();
     setPosture("war");
+    seedWarPlan();
     setLiveSquad(3, 0);
 
     warPlannerSystem.run(mockContext(mockSnapshot()));
@@ -157,18 +178,8 @@ describe("姿态消费与编队孵化", () => {
     expect(queue[0].role).toBe("healer");
   });
 
-  it("无合格目标 → 不发布 warPlan", () => {
-    (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
-    setupHome();
-    setPosture("war");
-    // 使唯一合格目标失效：owner 清空（无主房不是战争目标）。
-    seedIntel({ W6N4: { towers: 0 } });
-
-    warPlannerSystem.run(mockContext(mockSnapshot()));
-
-    expect((globalThis as any).Memory.kernel.warPlan).toBeUndefined();
-    expect((globalThis as any).Memory.rooms.W7N4.spawnQueue).toHaveLength(0);
-  });
+  // 「无合格目标 → 不发布 warPlan」已随 legacy 选靶退役删除（BIZ-9）：
+  // war-planner 不再选目标，规划系统缺席时只等待（停滞见 war-plan-single-writer.test.ts）。
 });
 
 describe("收摊与战后核验", () => {
@@ -332,21 +343,23 @@ describe("战损止损与波次相位", () => {
     expect(warOutcomeEvents()[0]?.d?.[2]).toBe(1);
   });
 
-  it("休战期内（warStandDownUntil 未到）→ 不创建新战争计划", () => {
+  it("休战期内（warStandDownUntil 未到）→ 有计划也不补员；到期恢复补员", () => {
     (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
     setupHome();
     setPosture("war");
+    seedWarPlan();
     (globalThis as any).Memory.kernel.warStandDownUntil = TICK + 500;
 
     warPlannerSystem.run(mockContext(mockSnapshot()));
 
-    expect((globalThis as any).Memory.kernel.warPlan).toBeUndefined();
+    // 休战闸只挡补员，不撤计划：整军休战期间计划与编队账本原样保留。
+    expect((globalThis as any).Memory.kernel.warPlan).toBeDefined();
     expect((globalThis as any).Memory.rooms.W7N4.spawnQueue).toHaveLength(0);
 
-    // 休战到期 → 恢复评估。
+    // 休战到期 → 恢复补员。
     (globalThis as any).Memory.kernel.warStandDownUntil = TICK - 1;
     warPlannerSystem.run(mockContext(mockSnapshot()));
-    expect((globalThis as any).Memory.kernel.warPlan?.targetRoom).toBe("W6N4");
+    expect((globalThis as any).Memory.rooms.W7N4.spawnQueue).toHaveLength(2);
   });
 
   it("姿态退出 war → 清除休战闸（下次 re-war 不被旧休战期卡住）", () => {
@@ -399,18 +412,8 @@ describe("战损止损与波次相位", () => {
     expect((globalThis as any).Memory.kernel.warPlan.phase).toBe("build");
   });
 
-  it("黑名单目标不被重选（选次优）", () => {
-    (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
-    setupHome({
-      W5N5: { kind: "normal", owner: "Enemy", lastSeen: 900, towers: 0, pathCost: 600 },
-    });
-    setPosture("war");
-    (globalThis as any).Memory.kernel.warBlacklist = { W6N4: TICK + CONFIG.war.warBlacklistTicks };
-
-    warPlannerSystem.run(mockContext(mockSnapshot()));
-
-    expect((globalThis as any).Memory.kernel.warPlan.targetRoom).toBe("W5N5");
-  });
+  // 「黑名单目标不被重选（选次优）」已随 legacy 选靶退役删除（BIZ-9）：
+  // 黑名单的消费点现在是 war-planning-system 的授权链与下一条的存续期收摊。
 
   it("计划存续期间目标进黑名单 → 立即收摊（防绕过滤选回）", () => {
     (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
@@ -494,7 +497,8 @@ describe("boost 战前强化 — advance 门禁接线", () => {
 // targetFreshness(1500) = 4500 tick 的「没人看见却继续烧兵」是合法的。
 // 现行为：断供即停补员；断供累计超 CONFIG.war.planIntelBlackoutTicks 才撤军，
 // 且撤军不写黑名单（看不见 ≠ 打不赢）。计时器住在 Memory.kernel.warIntelLost，
-// 不住在 warPlan 里 —— warPlan 有两个写者，每轮整体重写它（见下面那条回归用例）。
+// 不住在 warPlan 里 —— 唯一写者（war-planning-system）每轮可能整体重写 plan 对象
+// （见下面那条回归用例）。
 describe("存续期情报复核", () => {
   /** 在指定 tick 跑一轮（intel 的 observedAt 取 payload.lastSeen，与 Game.time 解耦）。 */
   function runAt(tick: number): void {
@@ -503,11 +507,13 @@ describe("存续期情报复核", () => {
     warPlannerSystem.run(ctx);
   }
 
-  /** 建局：W6N4 为合法目标（towers:0 ⇒ 威胁短窗 TTL=200，lastSeen=900）。 */
+  /** 建局：W6N4 为合法目标（towers:0 ⇒ 威胁短窗 TTL=200，lastSeen=900）。
+   * 计划由 seedWarPlan 预置（消费侧测试），首轮 run 即补员 attacker+healer。 */
   function authorizeAt1000(): void {
     (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
     setupHome();
     setPosture("war");
+    seedWarPlan();
     runAt(1000);
   }
 

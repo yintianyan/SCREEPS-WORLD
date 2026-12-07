@@ -6,6 +6,7 @@ import type { ExpansionCandidateV2 } from "./candidate";
 import type { ExpansionPlan } from "./plan";
 import type { DecisionExplanation } from "./explanation";
 import type { ExpansionReadinessResult } from "../strategy/readiness";
+import type { AdversaryEvidence } from "./adversary-pressure";
 
 /** 扩张 Dashboard 数据。 */
 export interface ExpansionDashboard {
@@ -17,6 +18,8 @@ export interface ExpansionDashboard {
     score: number;
     dimensions: ExpansionPressureResult["dimensions"];
   };
+  /** 敌对压力证据（BIZ-5）：strategicPosition=1 时必带；缺键 = 本轮未观测到邻近敌对。 */
+  adversaryEvidence?: AdversaryEvidence;
   // ── 就绪度 ──
   readiness: {
     readiness: ExpansionReadinessResult["readiness"];
@@ -57,13 +60,24 @@ export interface ExpansionDashboard {
 export function buildExpansionDashboard(input: {
   tick: number;
   pressure: ExpansionPressureResult;
+  /** 敌对压力证据（BIZ-5 派生；有信号时写入 summary 与 adversaryEvidence 字段）。 */
+  adversaryEvidence?: AdversaryEvidence | null;
   readiness: ExpansionReadinessResult;
   budget: TieredExpansionBudget;
   candidates: readonly ExpansionCandidateV2[];
   plans: readonly ExpansionPlan[];
   topExplanation?: DecisionExplanation;
 }): ExpansionDashboard {
-  const { tick, pressure, readiness, budget, candidates, plans, topExplanation } = input;
+  const {
+    tick,
+    pressure,
+    adversaryEvidence,
+    readiness,
+    budget,
+    candidates,
+    plans,
+    topExplanation,
+  } = input;
 
   // 候选统计
   let qualified = 0,
@@ -115,6 +129,10 @@ export function buildExpansionDashboard(input: {
   const summary = [
     `Expansion Dashboard @${tick}`,
     `Pressure=${pressure.level}(${pressure.score.toFixed(2)})`,
+    // 敌对压力的决策解释（BIZ-5）：只报"谁/凭哪条信号"，置信度细节看 adversaryEvidence 字段。
+    adversaryEvidence
+      ? `Adversary=${adversaryEvidence.username}(${adversaryEvidence.signal}${adversaryEvidence.degraded ? `,${adversaryEvidence.degraded}` : ""})`
+      : "Adversary=none",
     `Readiness=${readiness.readiness}`,
     // 卡在哪几道闸要写进这一行：`Readiness=NOT_READY` 单独存在时不区分「正在打仗」
     // （G0 posture）、「有活威胁」（G1）与「CPU 余量不足」（G6），而这三种 NOT_READY
@@ -133,6 +151,7 @@ export function buildExpansionDashboard(input: {
       score: pressure.score,
       dimensions: pressure.dimensions,
     },
+    adversaryEvidence: adversaryEvidence ?? undefined,
     readiness: {
       readiness: readiness.readiness,
       evidence: readiness.evidence,

@@ -67,6 +67,14 @@ export interface OperationContext {
   priority: OperationPriority;
   /** 资源类型。 */
   resource: ResourceType;
+  /**
+   * 交付义务稳定身份（"demand:{targetRoom}:{resource}"，创建时固化，绑定链：
+   * DemandNode/TransportRequestV2.demandId → Operation.demandId → 会计键
+   * logisticsAccounting.entries）。logistics-planner.syncAccountingFromOperations
+   * 按此键归属交付 —— 缺失 = 阶段 D 部署前的存量 Operation（legacy，不猜绑，
+   * 计入 stats.operationAccounting.legacyOperations）。
+   */
+  demandId?: string;
   /** 截止 tick（超时 → expired）。 */
   deadline: number;
   /** 创建 tick。 */
@@ -113,6 +121,9 @@ export function makeOperationId(
 
 /**
  * 创建新 OperationContext（初始状态 = planned）。
+ *
+ * @param demandId 交付义务稳定身份（可选；supply Operation 由创建点从需求侧固化，
+ *                 会计同步按此键归属交付，缺失按 legacy 处理）
 
  * 纯函数 — 不访问 Game/Memory。
  */
@@ -124,6 +135,7 @@ export function createOperation(
   priority: OperationPriority,
   deadline: number,
   tick: number,
+  demandId?: string,
   maxRetries = 3,
 ): OperationContext {
   return {
@@ -137,6 +149,7 @@ export function createOperation(
     reservedAmount: 0,
     priority,
     resource,
+    ...(demandId !== undefined ? { demandId } : {}),
     deadline,
     createdAt: tick,
     updatedAt: tick,

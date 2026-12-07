@@ -192,7 +192,7 @@ describe("Duplicate Assignment 约束", () => {
 describe("Accounting Truth", () => {
   it("1000 Energy 从 A→B 的完整会计追踪", () => {
     const requestId = "tr:empire:W1N1:W2N1:energy:0";
-    let acc = createAccounting(requestId, 1000);
+    let acc = createAccounting("demand:W2N1:energy", 1000, requestId);
 
     // 初始状态
     expect(acc.requested).toBe(1000);
@@ -221,9 +221,9 @@ describe("Accounting Truth", () => {
   });
 
   it("批量统计正确汇总多条 Accounting", () => {
-    const acc1 = recordDelivered(createAccounting("r1", 1000), 800);
-    const acc2 = recordDelivered(createAccounting("r2", 2000), 1500);
-    const acc3 = recordLost(createAccounting("r3", 500), 100);
+    const acc1 = recordDelivered(createAccounting("demand:W2N1:energy", 1000, "tr:r1"), 800);
+    const acc2 = recordDelivered(createAccounting("demand:W4N4:energy", 2000, "tr:r2"), 1500);
+    const acc3 = recordLost(createAccounting("demand:W6N6:energy", 500, "tr:r3"), 100);
 
     const summary = summarizeAccounting([acc1, acc2, acc3]);
 
@@ -240,7 +240,7 @@ describe("Accounting Truth", () => {
 describe("Failure Recovery", () => {
   it("Hauler 死亡 → Cargo Loss 进入 Accounting → Demand 重新计算", () => {
     const requestId = "tr:empire:W1N1:W2N1:energy:0";
-    let acc = createAccounting(requestId, 1000);
+    let acc = createAccounting("demand:W2N1:energy", 1000, requestId);
 
     // 分配 + 部分交付
     acc = recordAssigned(acc, 1000);
@@ -423,7 +423,7 @@ describe("V1/V2 兼容性", () => {
 // ─── E2E-013: Multi-Resource 支持 ────────────────────────
 
 describe("Multi-Resource 支持", () => {
-  it("Energy 和 Mineral 分别生成不同的 TransportRequestV2", () => {
+  it("Mineral 合同被能力闸显式拒绝，不产出请求（BIZ-1 阶段 B 收口）", () => {
     const routeCache = makeRouteCacheWithRoutes();
 
     const energyDeficit: DemandNode = {
@@ -486,12 +486,19 @@ describe("Multi-Resource 支持", () => {
 
     const plan = planLogistics(input);
 
-    // 验证：至少有 1 个 request（来自 Contract 的矿物请求）
-    expect(plan.requests.length).toBeGreaterThanOrEqual(1);
+    // 能力闸（transport-capability.ts）：矿物请求不再生成 ——
+    // 旧断言"矿物合同产出矿物 request"正是 BIZ-1 认定的缺陷，已按阶段 B 翻转。
+    expect(plan.requests.filter(r => r.resource === ("U" as any))).toHaveLength(0);
+    // 输入无能量供给节点 → 能量 ad-hoc 缺口也无从派单。
+    expect(plan.requests).toHaveLength(0);
 
-    // 矿物请求的 resource 应为 "U"
-    const mineralReq = plan.requests.find(r => r.resource === ("U" as any));
-    expect(mineralReq).toBeDefined();
+    // 矿物合同与矿物缺口分别被显式拒绝并进入 unsupported（resource 一致、origin 可溯源）。
+    const origins = (plan.unsupported ?? []).map(u => u.origin);
+    expect(origins).toContain(mineralContract.id);
+    expect(origins).toContain("deficit-adhoc");
+    for (const item of plan.unsupported ?? []) {
+      expect(item.resource).toBe("U" as any);
+    }
   });
 });
 
@@ -562,7 +569,7 @@ describe("Convergence Score 验证", () => {
   });
 
   it("Accounting 跨 tick 追踪完整性", () => {
-    let acc = createAccounting("r1", 1000);
+    let acc = createAccounting("demand:W2N1:energy", 1000, "tr:empire:W1N1:W2N1:energy:0");
 
     // 模拟跨 tick 的运输生命周期
     acc = recordAssigned(acc, 1000); // tick 100: 分配

@@ -150,6 +150,10 @@ export function mapAbortToRecoveryAction(signal: WarAbortSignal): RecoveryAction
     targetFailureId: `war-abort:${signal.sponsor}`,
     domain: mapping.domain,
     room: signal.sponsor,
+    // rootCause = 止损原因（稳定枚举，无 tick）：同一 sponsor 房先后发生不同止损
+    // （如 ATTRITION 战损 vs PLAN_TIMEOUT 超期）不再共用一个幂等键互相屏蔽 ——
+    // 旧键三段格式下后者会被前者的活跃/终态记录挡住（BIZ-4「不同根因互相去重」）。
+    rootCause: signal.reason,
     priority: computePriority(signal, mapping.urgent),
     estimatedCost: mapping.cost,
     estimatedBenefit: computeBenefit(signal),
