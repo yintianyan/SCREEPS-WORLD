@@ -34,11 +34,10 @@ const snapshot: ContractMemorySnapshot = {
   ca: 83316316,
   ua: 83316316,
   ac: 83316316,
-  td: 0,
   cs: 0,
   dm: 50,
   rs: "network-surplus-deficit-pair",
-} as ContractMemorySnapshot;
+} as unknown as ContractMemorySnapshot;
 
 describe("供给合同瘦快照 ≠ 领域对象（读方必须反序列化）", () => {
   it("把瘦快照当领域对象读，status 是 undefined ⇒ 合同被当成不存在", () => {

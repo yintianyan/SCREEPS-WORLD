@@ -21,8 +21,8 @@ import type { OperationPriority } from "../../domain/operation/agenda-item";
 import { averageLatency, computeLogisticsHealth } from "../../domain/logistics/logistics-health";
 import {
   createAccounting,
-  recordDelivered,
-  recordLost,
+  recordOperationDelivery,
+  recordOperationLoss,
   summarizeAccounting,
   type TransportAccounting,
 } from "../../domain/logistics/transport-accounting";
@@ -74,7 +74,8 @@ const routeCache = new RouteCache();
 // 阶段 D（BIZ-3）：key = demandId（交付义务稳定身份），不再按 requestId ——
 // requestId 每规划周期重生成，旧周期条目会与新周期请求互相污染。
 // value = TransportAccounting。每 ~100t 由 syncAccountingFromOperations 从
-// Operation 状态按 max-delta 调和 delivered/lost；heap 重启归零后按 Operation
+// Operation 状态按每 op 游标增量调和 delivered/lost（条目上 appliedByOp 记录
+// 各 op 已应用的累计量，同一 op 只入账一次）；heap 重启归零后按 Operation
 // 累计量幂等重放。
 const accountingByDemandId = new Map<string, TransportAccounting>();
 
@@ -467,13 +468,16 @@ function collectAccountingWithTracking(plan: TransportPlan, tick: number): Trans
  *     跳过 —— 不按 (source, target, resource) 三元组猜绑（方案 D.4：无法归属
  *     进入 orphan/legacy 指标，不猜绑到新需求）。
  *
- * delta 语义（单向 max-delta，累计计数器调和）：
- *   op.deliveredAmount 是该 Operation 的累计交付计数器，条目 delivered 同为累计
- *   计数；每同步周期取 max(0, op累计 - 账面累计) 应用一次 —— 每笔增量只入账一次。
- *   heap 重启归零后按 Operation 累计量重建 = 幂等重放（方案 H：迁移只允许幂等重跑）。
- *   多个 Operation 共享同一义务键时各按自身累计调和，账面 delivered = max
- *   （保守口径：宁少计，不重复计）。lost 同构：终态（failed/cancelled）op 的
- *   未交付部分按同键 max-delta 调和，终态 op 每周期重现不会重复累加。
+ * delta 语义（每 op 游标增量，条目级 appliedByOp/appliedLostByOp 游标）：
+ *   op.deliveredAmount 是该 Operation 的累计交付计数器；每同步周期对每个
+ *   supply op 补差 delta = op 累计 − 该 op 已应用游标，仅正增量入账并推进游标
+ *   —— 多个 Operation 共享同一义务键时账面 delivered = 各 op 增量之和，先后
+ *   累计交付不再因取 max 而少计。同一 op 的累计计数器只入账一次（重复同步/
+ *   重试/重载均不双计），op 累计量回退不产生负增量。lost 同构：终态
+ *   （failed/cancelled）op 的未交付部分按同键每 op 游标调和，终态 op 每周期
+ *   重现不会重复累加。
+ *   heap 重启归零后条目（含游标）归零，重放按 Operation 累计量幂等重建
+ *   （迁移只允许幂等重跑）。
  */
 function syncAccountingFromOperations(tick: number): void {
   const operations = loadOperations();
@@ -497,20 +501,15 @@ function syncAccountingFromOperations(tick: number): void {
       continue;
     }
 
-    // 同步 delivered（max-delta：增量只应用一次）
-    if (op.deliveredAmount > acc.delivered) {
-      const delta = op.deliveredAmount - acc.delivered;
-      accountingByDemandId.set(op.demandId, recordDelivered(acc, delta));
-    }
+    // 同步 delivered（每 op 游标：仅该 op 的新增量入账，多 op 共享键时各计各的）
+    accountingByDemandId.set(op.demandId, recordOperationDelivery(acc, op.id, op.deliveredAmount));
 
-    // 同步 lost（Operation 进入失败/取消终态时，未交付部分按同键调和）
+    // 同步 lost（Operation 进入失败/取消终态时，未交付部分按同键每 op 游标调和）
     if (op.status === "failed" || op.status === "cancelled") {
-      const lostAmount = op.requestedAmount - op.deliveredAmount;
-      if (lostAmount > acc.lost) {
-        const current = accountingByDemandId.get(op.demandId)!;
-        const delta = lostAmount - current.lost;
-        accountingByDemandId.set(op.demandId, recordLost(current, delta));
-      }
+      // 交付调和可能返回新条目对象，损失调和须基于 map 中最新条目
+      const current = accountingByDemandId.get(op.demandId)!;
+      const lostTotal = Math.max(0, op.requestedAmount - op.deliveredAmount);
+      accountingByDemandId.set(op.demandId, recordOperationLoss(current, op.id, lostTotal));
     }
   }
 

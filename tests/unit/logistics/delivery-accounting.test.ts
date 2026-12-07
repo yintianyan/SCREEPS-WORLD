@@ -5,7 +5,11 @@
  *   2. TransportRequestV2.demandId：合同路径与 ad-hoc 路径均按 (目标房, 资源) 正确派生
  *   3. Operation.demandId：Plan 驱动创建点从请求原样固化（绑定链第一环）
  *   4. syncAccountingFromOperations：单笔交付只计一次 / 增量跨 tick 单调 /
- *      legacy op 计数跳过 / entry 缺失计 orphanDeliveries / lost 按同键应用
+ *      legacy op 计数跳过 / entry 缺失计 orphanDeliveries / lost 按同键应用 /
+ *      多 op 共享义务键按每 op 游标累计（不再取 max 少计）/
+ *      终态 op 游标保留不回退 / 条目丢失后按 op 累计量幂等重放
+ *   5. recordOperationDelivery / recordOperationLoss：游标调和纯函数的正常、
+ *      边界（零增量 / 累计回退）与异常（负量防御）路径
  *
  * 驱动方式：syncAccountingFromOperations 为模块私有函数，经公开入口
  * runLogisticsPlanning 驱动；模块私有 accountingByDemandId 是 heap 态无法从外部
@@ -18,6 +22,11 @@ import { globalCache } from "../../../src/kernel/global-cache";
 import { mockBudget, mockContext, mockSnapshot, resetGlobals } from "../../support/factories";
 import { createActiveSupplyContract } from "../../../src/domain/economy/supply-contract";
 import { planLogistics, type PlannerInput } from "../../../src/domain/logistics/planner";
+import {
+  createAccounting,
+  recordOperationDelivery,
+  recordOperationLoss,
+} from "../../../src/domain/logistics/transport-accounting";
 import { RouteCache } from "../../../src/domain/logistics/route-cache";
 import { createRoute } from "../../../src/domain/logistics/route";
 import { demandNodeId } from "../../../src/domain/operation/demand-node";
@@ -252,6 +261,10 @@ const ROOM_ONCE = "W3N1"; // 单笔交付只计一次 + 增量跨 tick 单调
 const ROOM_LEGACY = "W3N2"; // legacy op（无 demandId）
 const ROOM_ORPHAN = "W3N3"; // op.demandId 对应条目缺失
 const ROOM_LOST = "W3N4"; // lost（failed op）
+const ROOM_MULTI = "W3N5"; // 两 op 共享义务键先后累计
+const ROOM_PARALLEL = "W3N6"; // 单 op 增量推进 + 另一 op 并行
+const ROOM_TERM = "W3N7"; // 终态 op 游标保留 + 后继 op 不受影响
+const ROOM_REPLAY = "W3N8"; // 条目丢失后按 op 累计量重放重建
 
 function injectNetworkSnapshot(demandRooms: string[], tick: number): void {
   const snapshot: NetworkSnapshot = {
@@ -275,10 +288,11 @@ function supplyOperationFor(
   status: OperationContext["status"],
   deliveredAmount: number,
   tick: number,
+  opId?: string,
 ): OperationContext {
   const target = demandId?.split(":")[2] ?? "W9N9";
   return {
-    id: `supply:W1N1:${target}:energy`,
+    id: opId ?? `supply:W1N1:${target}:energy`,
     type: "supply",
     status,
     sourceRoom: "W1N1",
@@ -430,5 +444,184 @@ describe("syncAccountingFromOperations — 义务归属与一次性入账", () =
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
     entry = globalCache().logisticsAccounting!.entries.find(e => e.demandId === demandId)!;
     expect(entry.lost).toBe(700);
+  });
+});
+
+// ─── 5. recordOperationDelivery / recordOperationLoss — 游标调和纯函数 ──────
+
+describe("recordOperationDelivery / recordOperationLoss — 每 op 游标调和", () => {
+  const base = createAccounting("demand:W9N1:energy", 1000, "tr:pure:1");
+
+  it("op 首次交付 400 → 账面 delivered=400 并记录游标（正常路径）", () => {
+    const u = recordOperationDelivery(base, "op:W9N1:a", 400);
+    expect(u.delivered).toBe(400);
+    expect(u.remaining).toBe(600);
+    expect(u.appliedByOp?.["op:W9N1:a"]).toBe(400);
+  });
+
+  it("同 op 累计不变或回退 → 返回原引用不产生新对象（零/负增量边界）", () => {
+    const applied = recordOperationDelivery(base, "op:W9N1:a", 400);
+    // 幂等：重复同步同一累计量返回同一对象，不双计
+    expect(recordOperationDelivery(applied, "op:W9N1:a", 400)).toBe(applied);
+    // 异常路径：op 重载后累计回退（400→100）不产生负增量
+    expect(recordOperationDelivery(applied, "op:W9N1:a", 100)).toBe(applied);
+    expect(recordOperationDelivery(base, "op:W9N1:a", -50)).toBe(base);
+  });
+
+  it("两个 op 共享同一义务键 → 账面 = 各 op 增量之和 100+150=250（不再取 max 少计）", () => {
+    let acc = base;
+    acc = recordOperationDelivery(acc, "op:W9N2:a", 100);
+    acc = recordOperationDelivery(acc, "op:W9N2:b", 150);
+    expect(acc.delivered).toBe(250);
+    expect(acc.appliedByOp?.["op:W9N2:a"]).toBe(100);
+    expect(acc.appliedByOp?.["op:W9N2:b"]).toBe(150);
+  });
+
+  it("两个终态 op 各未交付 700/1000 → lost=1700，重复同步返回原对象不双计", () => {
+    let acc = base;
+    acc = recordOperationLoss(acc, "op:W9N3:a", 700);
+    acc = recordOperationLoss(acc, "op:W9N3:b", 1000);
+    expect(acc.lost).toBe(1700);
+    const again = recordOperationLoss(
+      recordOperationLoss(acc, "op:W9N3:a", 700),
+      "op:W9N3:b",
+      1000,
+    );
+    expect(again).toBe(acc);
+    expect(acc.appliedLostByOp?.["op:W9N3:a"]).toBe(700);
+  });
+});
+
+// ─── 6. syncAccountingFromOperations — 多 Operation 共享义务键 ──────────────
+
+describe("syncAccountingFromOperations — 多 Operation 共享义务键的游标调和", () => {
+  beforeEach(() => {
+    resetGlobals();
+    resetPlannerHeap();
+  });
+
+  it("两 op 同义务先后交付 100/150 → 账面 delivered=250（不再取 max=150 少计），重复同步不双计", () => {
+    const demandId = `demand:${ROOM_MULTI}:energy`;
+    (globalThis as any).Game.time = TICK;
+    injectNetworkSnapshot([ROOM_MULTI], TICK);
+    (globalThis as any).Memory.kernel.agendas = [
+      supplyOperationFor(demandId, "running", 100, TICK, "op:W3N5:a"),
+      supplyOperationFor(demandId, "running", 150, TICK, "op:W3N5:b"),
+    ];
+    runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
+
+    const entryOf = () =>
+      globalCache().logisticsAccounting!.entries.find(e => e.demandId === demandId)!;
+    expect(entryOf().delivered).toBe(250);
+    expect(entryOf().remaining).toBe(750);
+
+    // 同 op 累计不变 → 同步重跑不双计
+    (globalThis as any).Game.time = TICK + 100;
+    injectNetworkSnapshot([ROOM_MULTI], TICK + 100);
+    runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
+    expect(entryOf().delivered).toBe(250);
+  });
+
+  it("单 op 增量推进与另一 op 并行：各按自身游标补差，账面单调相加互不覆盖", () => {
+    const demandId = `demand:${ROOM_PARALLEL}:energy`;
+    (globalThis as any).Game.time = TICK;
+    injectNetworkSnapshot([ROOM_PARALLEL], TICK);
+    (globalThis as any).Memory.kernel.agendas = [
+      supplyOperationFor(demandId, "running", 100, TICK, "op:W3N6:a"),
+      supplyOperationFor(demandId, "running", 0, TICK, "op:W3N6:b"),
+    ];
+    runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
+    const entryOf = () =>
+      globalCache().logisticsAccounting!.entries.find(e => e.demandId === demandId)!;
+    expect(entryOf().delivered).toBe(100);
+
+    // opA 增量推进到 200，opB 首次交付 50 → 200+50=250
+    (globalThis as any).Game.time = TICK + 100;
+    injectNetworkSnapshot([ROOM_PARALLEL], TICK + 100);
+    (globalThis as any).Memory.kernel.agendas = [
+      supplyOperationFor(demandId, "running", 200, TICK, "op:W3N6:a"),
+      supplyOperationFor(demandId, "running", 50, TICK, "op:W3N6:b"),
+    ];
+    runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
+    expect(entryOf().delivered).toBe(250);
+
+    // 仅 opA 继续推进 → 300+50=350，opB 游标不回退
+    (globalThis as any).Game.time = TICK + 200;
+    injectNetworkSnapshot([ROOM_PARALLEL], TICK + 200);
+    (globalThis as any).Memory.kernel.agendas = [
+      supplyOperationFor(demandId, "running", 300, TICK, "op:W3N6:a"),
+      supplyOperationFor(demandId, "running", 50, TICK, "op:W3N6:b"),
+    ];
+    runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
+    expect(entryOf().delivered).toBe(350);
+  });
+
+  it("op 终态后游标保留：failed op 重放不回退不重复，后继 op 照常入账", () => {
+    const demandId = `demand:${ROOM_TERM}:energy`;
+    (globalThis as any).Game.time = TICK;
+    injectNetworkSnapshot([ROOM_TERM], TICK);
+    (globalThis as any).Memory.kernel.agendas = [
+      supplyOperationFor(demandId, "failed", 100, TICK, "op:W3N7:a"),
+    ];
+    runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
+    const entryOf = () =>
+      globalCache().logisticsAccounting!.entries.find(e => e.demandId === demandId)!;
+    expect(entryOf().delivered).toBe(100);
+    expect(entryOf().lost).toBe(900);
+
+    // 终态 op 累计不变 + 后继 op 首次交付 50：终态游标保留（delivered 不回退不重复），后继正常入账
+    (globalThis as any).Game.time = TICK + 100;
+    injectNetworkSnapshot([ROOM_TERM], TICK + 100);
+    (globalThis as any).Memory.kernel.agendas = [
+      supplyOperationFor(demandId, "failed", 100, TICK, "op:W3N7:a"),
+      supplyOperationFor(demandId, "running", 50, TICK, "op:W3N7:b"),
+    ];
+    runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
+    expect(entryOf().delivered).toBe(150);
+    expect(entryOf().lost).toBe(900);
+
+    // 再同步一轮：终态 op 与后继 op 游标均稳定，账面不漂移
+    (globalThis as any).Game.time = TICK + 200;
+    injectNetworkSnapshot([ROOM_TERM], TICK + 200);
+    runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
+    expect(entryOf().delivered).toBe(150);
+    expect(entryOf().lost).toBe(900);
+  });
+
+  it("heap 重启重放：条目丢失（游标随之归零）后按 op 累计量重建 delivered，重放幂等", () => {
+    const demandId = `demand:${ROOM_REPLAY}:energy`;
+    (globalThis as any).Game.time = TICK;
+    injectNetworkSnapshot([ROOM_REPLAY], TICK);
+    (globalThis as any).Memory.kernel.agendas = [
+      supplyOperationFor(demandId, "running", 400, TICK, "op:W3N8:a"),
+      supplyOperationFor(demandId, "running", 600, TICK, "op:W3N8:b"),
+    ];
+    runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
+    expect(
+      globalCache().logisticsAccounting!.entries.find(e => e.demandId === demandId)!.delivered,
+    ).toBe(1000);
+
+    // 需求节点移除 → Plan 无该义务 → 已完成条目被清理（等价 heap 重启：条目与游标归零，op 累计量不变）
+    (globalThis as any).Game.time = TICK + 100;
+    injectNetworkSnapshot([], TICK + 100);
+    runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
+
+    // 需求恢复 → 新条目按 op 累计量重放重建 delivered=1000（而非从零丢失或双计）
+    (globalThis as any).Game.time = TICK + 200;
+    injectNetworkSnapshot([ROOM_REPLAY], TICK + 200);
+    runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
+    const rebuilt = globalCache().logisticsAccounting!.entries.find(e => e.demandId === demandId)!;
+    expect(rebuilt.delivered).toBe(1000);
+    expect(rebuilt.lost).toBe(0);
+    // createdAt = 重建 tick → 证明是新条目（游标已归零）而非旧条目续用
+    expect(rebuilt.createdAt).toBe(TICK + 200);
+
+    // 重放幂等：同数据再同步一轮不双计
+    (globalThis as any).Game.time = TICK + 300;
+    injectNetworkSnapshot([ROOM_REPLAY], TICK + 300);
+    runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
+    expect(
+      globalCache().logisticsAccounting!.entries.find(e => e.demandId === demandId)!.delivered,
+    ).toBe(1000);
   });
 });

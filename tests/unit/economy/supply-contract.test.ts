@@ -6,7 +6,6 @@ import {
   makeContractId,
   effectiveRate,
   computeCycleAmount,
-  recordDelivery,
   findActiveContract,
   hasActiveContract,
   filterActiveContracts,
@@ -37,7 +36,6 @@ function makeContract(over?: Partial<SupplyContract>): SupplyContract {
     updatedAt: 1000,
     activatedAt: 1000,
     terminatedAt: undefined,
-    totalDelivered: 0,
     lastInjectionTick: undefined,
     consecutiveShortfall: 0,
     degradedRateMultiplier: 0.5,
@@ -102,7 +100,6 @@ describe("supply-contract.ts", () => {
       expect(c.targetRate).toBe(5);
       expect(c.minimumReserve).toBe(10000);
       expect(c.activatedAt).toBeUndefined();
-      expect(c.totalDelivered).toBe(0);
     });
     it("带 role 和 reason 参数", () => {
       const c = createSupplyContract(
@@ -169,25 +166,6 @@ describe("supply-contract.ts", () => {
     });
   });
 
-  describe("recordDelivery", () => {
-    it("正常交付重置 shortfall", () => {
-      const c = makeContract({ targetRate: 5, totalDelivered: 1000, consecutiveShortfall: 2 });
-      const u = recordDelivery(c, 500, 1100);
-      expect(u.totalDelivered).toBe(1500);
-      expect(u.consecutiveShortfall).toBe(0);
-      expect(u.lastInjectionTick).toBe(1100);
-    });
-    it("短缺交付累加 shortfall", () => {
-      const c = makeContract({ targetRate: 5, consecutiveShortfall: 0 });
-      expect(recordDelivery(c, 200, 1100).consecutiveShortfall).toBe(1);
-    });
-    it("不可变——不修改原对象", () => {
-      const c = makeContract({ totalDelivered: 1000 });
-      recordDelivery(c, 500, 1100);
-      expect(c.totalDelivered).toBe(1000);
-    });
-  });
-
   describe("findActiveContract / hasActiveContract", () => {
     const contracts = [
       makeContract({ id: "contract:W7N4:W8N4:energy", status: "active" }),
@@ -251,7 +229,6 @@ describe("supply-contract.ts", () => {
       const original = makeContract({
         status: "degraded",
         targetRate: 7.5,
-        totalDelivered: 12345,
         consecutiveShortfall: 3,
         activatedAt: 2000,
       });
@@ -259,7 +236,6 @@ describe("supply-contract.ts", () => {
       expect(restored.id).toBe(original.id);
       expect(restored.status).toBe("degraded");
       expect(restored.targetRate).toBeCloseTo(7.5, 1);
-      expect(restored.totalDelivered).toBe(12345);
       expect(restored.sourceRole).toBe("core");
     });
     it("终态正确序列化", () => {

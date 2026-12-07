@@ -37,6 +37,20 @@ export interface FailureNode {
   detectedAt: number;
   /** 是否已被恢复。 */
   resolved?: boolean;
+  /**
+   * 语义化根因标识（如 "energy-poverty"），供恢复层填入 RecoveryAction.rootCause
+   * 作为幂等键第 4 段。
+   *
+   * 硬约束：同根因跨周期必须同串 —— 禁止含 tick / 随机量 / 动态数值。id 与
+   * description 都含动态量（tick、计数），不可充当 cause，否则每次重采样都会被判成
+   * 新根因，幂等性失效。缺失时下游行为不变（幂等键退化为三段）。
+   *
+   * 派生节点契约：传播/聚合产出的派生节点必须继承源节点的 cause；多源聚合且各源
+   * cause 不一致时，取最高严重度（critical > error > warning > info）源的 cause，
+   * severity 仍并列则留 undefined（键退化为三段，不猜根因）。当前仓内传播函数
+   * （buildFailureGraph 等）只建边不造节点，此约束面向未来派生生产者。
+   */
+  cause?: string;
 }
 
 // ─── 传播边 ──────────────────────────────────────────────

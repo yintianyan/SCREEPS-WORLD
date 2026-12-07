@@ -111,11 +111,6 @@ export interface SupplyContract {
   terminatedAt: number | undefined;
 
   // ── 运行时追踪（每周期更新）──
-  /**
-   * 累计已供应量（通过本 Contract 驱动的 Operation deliveredAmount 之和）。
-   * 用于评估 Contract 的长期经济价值。
-   */
-  totalDelivered: number;
   /** 最近一次注入节点的 tick。 */
   lastInjectionTick: number | undefined;
   /**
@@ -200,7 +195,6 @@ export function createSupplyContract(
     updatedAt: tick,
     activatedAt: undefined,
     terminatedAt: undefined,
-    totalDelivered: 0,
     lastInjectionTick: undefined,
     consecutiveShortfall: 0,
     degradedRateMultiplier: 0.5,
@@ -306,34 +300,6 @@ export function isContractStale(
 ): boolean {
   const baseline = contract.lastMatchedAt ?? contract.createdAt;
   return tick - baseline >= staleTicks;
-}
-
-// ─── 交付记录 ─────────────────────────────────────────────
-
-/**
- * 更新 Contract 的交付追踪。
-
- * 每周期由系统侧薄壳调用——传入本周期通过本 Contract 驱动的
- * Operation 的 deliveredAmount 之和。
-
- * 纯函数 — 返回新 Contract 对象。
- */
-export function recordDelivery(
-  contract: SupplyContract,
-  deliveredAmount: number,
-  tick: number,
-): SupplyContract {
-  const totalDelivered = contract.totalDelivered + deliveredAmount;
-  const targetAmount = computeCycleAmount(contract);
-  const shortfall = deliveredAmount < targetAmount;
-
-  return {
-    ...contract,
-    totalDelivered,
-    lastInjectionTick: tick,
-    updatedAt: tick,
-    consecutiveShortfall: shortfall ? contract.consecutiveShortfall + 1 : 0,
-  };
 }
 
 // ─── 去重 / 查询 ─────────────────────────────────────────
@@ -460,7 +426,7 @@ function isWellFormedContractSnapshot(v: unknown): v is ContractMemorySnapshot {
   const str = (k: string): boolean => typeof o[k] === "string" && (o[k] as string).length > 0;
   const num = (k: string): boolean => typeof o[k] === "number" && Number.isFinite(o[k]);
   if (!["i", "s", "t", "r", "st"].every(str)) return false;
-  return ["tr", "mr", "p", "ca", "ua", "td", "cs", "dm"].every(num) && typeof o.rs === "string";
+  return ["tr", "mr", "p", "ca", "ua", "cs", "dm"].every(num) && typeof o.rs === "string";
 }
 
 /**
@@ -518,8 +484,6 @@ export interface ContractMemorySnapshot {
   ac: number | undefined;
   /** terminatedAt。 */
   tm: number | undefined;
-  /** totalDelivered。 */
-  td: number;
   /** lastInjectionTick。 */
   li: number | undefined;
   /** consecutiveShortfall。 */
@@ -574,7 +538,6 @@ export function serializeContract(c: SupplyContract): ContractMemorySnapshot {
     ...(c.lastMatchedAt !== undefined ? { lm: c.lastMatchedAt } : {}),
     ac: c.activatedAt,
     tm: c.terminatedAt,
-    td: Math.round(c.totalDelivered),
     li: c.lastInjectionTick,
     cs: c.consecutiveShortfall,
     dm: Math.round(c.degradedRateMultiplier * 100),
@@ -655,7 +618,6 @@ export function deserializeContract(s: ContractMemorySnapshot): SupplyContract {
     lastMatchedAt: s.lm,
     activatedAt: s.ac,
     terminatedAt: s.tm,
-    totalDelivered: s.td,
     lastInjectionTick: s.li,
     consecutiveShortfall: s.cs,
     degradedRateMultiplier: s.dm / 100,

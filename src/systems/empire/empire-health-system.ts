@@ -25,6 +25,7 @@ import {
   prioritizeRecovery,
   GLOBAL_ROOM,
   type CooldownTable,
+  type RecoveryAction,
 } from "../../domain/strategy/recovery-priority";
 // filterRequiresRoomActions（房间能力门，纯函数）：无房需房动作在规划层拦截，切断
 // executor 拒签死循环（私服实证 energy_redirect 3396 次）。拦截的观测写入
@@ -170,7 +171,11 @@ export const empireHealthSystem: System = {
           `连续 ${fired.streak} 周期无法归因的需房恢复需求，等待更多证据或人工介入`,
       );
     }
-    const recoveryActions = gate.kept;
+    // 根因身份接线：动作生成（computeRecoveryPriority）不认识 cause 字段，在此按
+    // targetFailureId 把 FailureNode.cause 填入 RecoveryAction.rootCause —— 幂等键
+    // 第 4 段自此对 empire 路径生效（同房同类型不同根因互不遮蔽，同根因重放幂等）。
+    // 只接线提交面（kept）：blocked 仅记 structural_no_room 观测、不建追踪键，无需身份段。
+    const recoveryActions = attachFailureRootCauses(gate.kept, activeFailures);
 
     // ── 8. 自治指标计算 ──
     // 维护历史数据（heap）
@@ -489,6 +494,27 @@ function deriveCpuHealth(ctx: TickContext): DimensionResult {
 // ─── 活跃失败节点收集 ──────────────────────────────────────
 
 /**
+ * 健康维度 → 语义化根因标识（FailureNode.cause，幂等键第 4 段的身份判据）。
+ *
+ * 为什么收拢成常量表：cause 必须跨周期稳定（同根因同串），散落在各生产点内联
+ * 拼串会让同一维度的根因身份随实现漂移，幂等键被拆散。命名全部取自代码已有语义：
+ * bottleneck（logistics 归因字段）、starvation（spawn 计数字段）、population
+ * collapse（spawn→colony 传播规则的条件文案）、hostile/posture（威胁姿态）、
+ * tier degradation（CPU 预算降级）、poverty/shortage（经济/矿物匮乏）、imbalance
+ * （网络净流量失衡）。禁止加入任何 tick / 随机量 / 动态数值成分。
+ */
+const DIMENSION_CAUSES: Readonly<Record<string, string>> = {
+  energy: "energy-poverty",
+  mineral: "mineral-shortage",
+  logistics: "logistics-bottleneck",
+  network: "network-imbalance",
+  colony: "population-collapse",
+  threat: "hostile-pressure",
+  spawn: "spawn-starvation",
+  cpu: "cpu-degradation",
+};
+
+/**
  * spawn 维度的房间归因：starvation 计数**唯一**最高的房。
  * 归因纪律（用户批复约束 4）：唯一且有证据才给房名 —— 并列最高或全零/无数据
  * 返回 undefined，调用方让动作落 structural_no_room 结构观测，不猜房名。
@@ -528,7 +554,14 @@ function networkAttributionRoom(g: ReturnType<typeof globalCache>): string | und
   return hasLivingDistributor ? undefined : room;
 }
 
-function collectActiveFailures(
+/**
+ * 收集本周期活跃失败节点（empire-health 全部 FailureNode 生产点的唯一入口）。
+ *
+ * 导出给测试：cause 的稳定性（同输入同串、无 tick 泄漏）需要直接对生产点断言，
+ * 走系统 run() 全链会引入无关的 Memory/事件噪声。本函数只读 Memory.rooms 与
+ * globalCache 信号，不写任何状态。
+ */
+export function collectActiveFailures(
   g: ReturnType<typeof globalCache>,
   ctx: TickContext,
   health: ReturnType<typeof evaluateEmpireHealth>,
@@ -566,6 +599,7 @@ function collectActiveFailures(
         description: `${dim.name} health is ${dim.level}: ${dim.evidence}`,
         detectedAt: tick,
         room: roomByDomain.get(domain),
+        cause: DIMENSION_CAUSES[dim.name],
       });
     }
   }
@@ -582,6 +616,9 @@ function collectActiveFailures(
         room: snap.roomName,
         description: `Colony ${snap.roomName} in recovery state`,
         detectedAt: tick,
+        // 进入 recovery 态即人口已坍缩（spawn→colony 传播规则的同源语义）；
+        // 与维度级 colony 失败共用一个根因身份，靠 room 段区分键。
+        cause: "population-collapse",
       });
     }
   }
@@ -605,6 +642,7 @@ function collectActiveFailures(
       room: snap.roomName,
       description: `Controller progress stalled ${stall} ticks at rcl=${snap.rcl} in ${snap.roomName}`,
       detectedAt: tick,
+      cause: "development-stall",
     });
   }
 
@@ -618,6 +656,7 @@ function collectActiveFailures(
       description: `Logistics health ${lh.level}: ${lh.message}`,
       detectedAt: tick,
       room: lhRoom,
+      cause: "logistics-bottleneck",
     });
   }
 
@@ -631,10 +670,43 @@ function collectActiveFailures(
       description: `Network health ${nh.level}`,
       detectedAt: tick,
       room: nhRoom,
+      cause: "network-imbalance",
     });
   }
 
   return failures;
+}
+
+/**
+ * 把失败节点的语义根因（FailureNode.cause）接线到恢复动作的幂等键身份
+ * （RecoveryAction.rootCause，幂等键第 4 段）。
+ *
+ * 为什么在消费链补接线而不是改动作生成函数：动作生成是 domain 纯函数，不认识
+ * FailureNode 之外的类型；本函数是唯一知道"哪个失败节点产出了哪个动作"的接线点
+ * （按 targetFailureId 对号入座）。契约：
+ *   - 仅 cause 存在的节点填写 rootCause；缺失时不填 —— 动作键退化为三段，与
+ *     接线前行为一致（向后兼容）；
+ *   - 纯函数，不改入参；动作顺序与条数保持不变（只增补身份字段）。
+ *
+ * @param actions 优先级层输出的动作队列（提交面）
+ * @param failures 本周期收集的活跃失败节点（cause 来源）
+ * @returns 增补 rootCause 后的新动作数组
+ */
+export function attachFailureRootCauses(
+  actions: readonly RecoveryAction[],
+  failures: readonly FailureNode[],
+): RecoveryAction[] {
+  const causeByFailureId = new Map<string, string>();
+  for (const failure of failures) {
+    // 同 id 后到者不覆盖先到者：cause 是常量级身份，同 id 理应同 cause，取首个即语义不变
+    if (failure.cause !== undefined && !causeByFailureId.has(failure.id)) {
+      causeByFailureId.set(failure.id, failure.cause);
+    }
+  }
+  return actions.map(action => {
+    const cause = causeByFailureId.get(action.targetFailureId);
+    return cause === undefined ? action : { ...action, rootCause: cause };
+  });
 }
 
 function mapDimensionToDomain(

@@ -20,7 +20,7 @@ export interface TransportAccounting {
   assigned: number;
   /** 已装载量。 */
   loaded: number;
-  /** 已交付量（累计计数器：由 Operation.deliveredAmount 按 max-delta 调和，见 syncAccountingFromOperations）。 */
+  /** 已交付量（累计计数器：由各 Operation.deliveredAmount 按每 op 游标增量调和，见 recordOperationDelivery）。 */
   delivered: number;
   /** 损失量。 */
   lost: number;
@@ -36,6 +36,16 @@ export interface TransportAccounting {
    * 与 empireHealth 的 logistics=1.0 互相打脸。旧快照无此列按 undefined 处理（视为已过宽限）。
    */
   createdAt?: number;
+  /**
+   * 每 Operation 的交付应用游标（opId → 已入账面的该 op 累计交付量）。
+   * 多个 Operation 共享同一 demandId 时，账面 delivered = 各 op 增量之和，
+   * 不再互相取 max 保守少计；游标保证同一 op 的累计计数器只入账一次
+   * （重复同步 / 重试 / 重载均不双计）。游标随条目存续：heap 重启后随条目
+   * 归零，重放按 op 累计量幂等重建。
+   */
+  appliedByOp?: Record<string, number>;
+  /** 每 Operation 的损失应用游标（opId → 已入账面的该 op 累计损失量），语义同 appliedByOp。 */
+  appliedLostByOp?: Record<string, number>;
 }
 
 // ─── 创建 ──────────────────────────────────────────────────
@@ -97,6 +107,49 @@ export function recordLost(acc: TransportAccounting, amount: number): TransportA
   const lost = acc.lost + Math.max(0, amount);
   const remaining = computeRemaining({ ...acc, lost });
   return { ...acc, lost, remaining };
+}
+
+/**
+ * 按 Operation 的累计交付计数器调和账面交付（每 op 游标幂等）。
+ *
+ * delta = op 累计交付 − 该 op 已应用游标，仅增量入账 —— 多个 Operation 共享
+ * 同一交付义务键时账面 delivered = 各 op 增量之和。游标单调：op 累计量回退
+ * （重载/重试重建）不会产生负增量。delta <= 0 时原样返回同一引用，便于幂等断言。
+ * 纯函数 — 仅在有增量时返回新对象。
+ */
+export function recordOperationDelivery(
+  acc: TransportAccounting,
+  opId: string,
+  opDeliveredTotal: number,
+): TransportAccounting {
+  const cursors = acc.appliedByOp ?? {};
+  const delta = opDeliveredTotal - (cursors[opId] ?? 0);
+  if (delta <= 0) return acc;
+  return {
+    ...recordDelivered(acc, delta),
+    appliedByOp: { ...cursors, [opId]: opDeliveredTotal },
+  };
+}
+
+/**
+ * 按 Operation 的累计损失量调和账面损失（每 op 游标幂等）。
+ *
+ * 与 recordOperationDelivery 同构：终态 Operation 每同步周期重现时按自身
+ * 游标只补差一次，多 op 共享同一义务键时损失为各 op 未交付量之和。
+ * 纯函数 — 仅在有增量时返回新对象。
+ */
+export function recordOperationLoss(
+  acc: TransportAccounting,
+  opId: string,
+  opLostTotal: number,
+): TransportAccounting {
+  const cursors = acc.appliedLostByOp ?? {};
+  const delta = opLostTotal - (cursors[opId] ?? 0);
+  if (delta <= 0) return acc;
+  return {
+    ...recordLost(acc, delta),
+    appliedLostByOp: { ...cursors, [opId]: opLostTotal },
+  };
 }
 
 // ─── 计算工具 ──────────────────────────────────────────────
