@@ -31,7 +31,38 @@ const HOST = "W7N4";
 /** 我方远矿运营房（不属于我们），被敌方开采队威胁。 */
 const REMOTE = "W6N4";
 
-const G = () => globalThis as any;
+/** 出队请求沙箱形状（本文件只读 role）。 */
+interface SpawnRequestShell {
+  role?: string;
+  [key: string]: unknown;
+}
+
+/** 房间 Memory 沙箱形状。 */
+interface RoomShell {
+  spawnQueue: SpawnRequestShell[];
+  buildQueue: unknown[];
+  remoteOps?: Record<string, unknown>;
+}
+
+/** 测试沙箱全局视图 — 仅建模本文件读写的字段（resetGlobals 已铺底）。
+ * rooms 用具名键交叉，免收窄 HOST/REMOTE 的索引访问。 */
+interface TestGlobal {
+  Game: {
+    time: number;
+    rooms: Record<string, { controller?: { my: boolean; owner?: { username: string } } }>;
+    creeps: Record<string, unknown>;
+  };
+  Memory: {
+    rooms: Record<string, RoomShell> & { [HOST]: RoomShell };
+    kernel: {
+      strategy?: Record<string, unknown>;
+      stats: { warStall?: { count: number; lastAt: number } };
+      warPlan?: Record<string, unknown>;
+    };
+  };
+}
+
+const G = (): TestGlobal => globalThis as unknown as TestGlobal;
 const SNAP = () =>
   mockSnapshot({
     roomName: HOST,
@@ -161,7 +192,7 @@ describe("WarPlan 单写者 — 规划系统缺席时 war-planner 等待不兜�
   it("同一 tick 重复运行按节流不重复计数，下一窗口再计", () => {
     warPlannerSystem.run(CTX(TICK));
     warPlannerSystem.run(CTX(TICK));
-    expect(G().Memory.kernel.stats.warStall.count).toBe(1);
+    expect(G().Memory.kernel.stats.warStall?.count).toBe(1);
 
     // 下一窗口（interval 后）：新的一次停滞，count 递增、lastAt 前移。
     const nextTick = TICK + CONFIG.war.interval;
@@ -204,7 +235,7 @@ describe("WarPlan 单写者 — 规划系统产出时 war-planner 只读消费",
     // 引用相等 = war-planner 没有覆写计划（单写者契约的行为侧证据）。
     expect(G().Memory.kernel.warPlan).toBe(written);
     // 编队维持照常运转：sponsor 队列里出现 attacker/healer 补员请求。
-    const roles = G().Memory.rooms[HOST].spawnQueue.map((r: any) => r.role as string);
+    const roles = G().Memory.rooms[HOST].spawnQueue.map(r => r.role as string);
     expect(roles).toContain("attacker");
     expect(roles).toContain("healer");
     // 计划存在 ⇒ 无停滞可记。

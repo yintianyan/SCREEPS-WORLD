@@ -18,6 +18,7 @@ import { demandNodeId, type DemandNode } from "../../../src/domain/operation/dem
 import type { ResourceType } from "../../../src/domain/operation/agenda-item";
 import { detectSupplyDemand } from "../../../src/systems/military/tactical-runtime-system";
 import type { SquadPlan } from "../../../src/domain/tactical";
+import { must } from "../../support/assertions";
 
 const TICK = 1000;
 
@@ -61,7 +62,14 @@ function input(overrides: Partial<PlannerInput>): PlannerInput {
     contracts: [],
     deficits: [],
     surpluses: [],
-    capacity: { rooms: [], totalHaulerGap: 0, totalCarrierGap: 0 } as any,
+    capacity: {
+      rooms: [],
+      totalRequiredHaulers: 0,
+      totalRequiredCarriers: 0,
+      totalHaulerGap: 0,
+      totalCarrierGap: 0,
+      empireUtilization: 0,
+    },
     routeCache: new RouteCache(),
     threats: new Map(),
     tick: TICK,
@@ -127,17 +135,17 @@ describe("aggregateDemandNodes — 同键多来源合并", () => {
       criticality: "high",
     });
 
-    const [merged] = aggregateDemandNodes([base, war]);
+    const merged = must(aggregateDemandNodes([base, war])[0], "两来源合并节点");
 
-    expect(merged!.room).toBe("W2N1");
-    expect(merged!.requested).toBe(800);
-    expect(merged!.fulfilled).toBe(0);
-    expect(merged!.remaining).toBe(800);
-    expect(merged!.priority).toBe(1); // min(2, 1)，0 最高
-    expect(merged!.deadline).toBe(TICK + 1000); // 最早
-    expect(merged!.criticality).toBe("high"); // 最重
-    expect(merged!.firstSeen).toBe(TICK - 100); // 最早
-    expect(merged!.timestamp).toBe(TICK + 100); // 最晚
+    expect(merged.room).toBe("W2N1");
+    expect(merged.requested).toBe(800);
+    expect(merged.fulfilled).toBe(0);
+    expect(merged.remaining).toBe(800);
+    expect(merged.priority).toBe(1); // min(2, 1)，0 最高
+    expect(merged.deadline).toBe(TICK + 1000); // 最早
+    expect(merged.criticality).toBe("high"); // 最重
+    expect(merged.firstSeen).toBe(TICK - 100); // 最早
+    expect(merged.timestamp).toBe(TICK + 100); // 最晚
   });
 
   it("合并节点保留全部来源清单，代表来源取最高优先级（tactical > war > registry）", () => {
@@ -155,18 +163,18 @@ describe("aggregateDemandNodes — 同键多来源合并", () => {
       sourceRef: "squad-B",
     });
 
-    const [merged] = aggregateDemandNodes([base, squadA, squadB]);
+    const merged = must(aggregateDemandNodes([base, squadA, squadB])[0], "三来源合并节点");
 
     // sources 按输入顺序保留全部原因
-    expect(merged!.sources).toEqual([
+    expect(merged.sources).toEqual([
       { source: "registry" },
       { source: "tactical", ref: "squad-A" },
       { source: "tactical", ref: "squad-B" },
     ]);
     // 代表来源 = 组内最高优先级来源的首个出现（tactical 优先于 registry）
-    expect(merged!.source).toBe("tactical");
-    expect(merged!.sourceRef).toBe("squad-A");
-    expect(merged!.remaining).toBe(600);
+    expect(merged.source).toBe("tactical");
+    expect(merged.sourceRef).toBe("squad-A");
+    expect(merged.remaining).toBe(600);
   });
 
   it("不同 room 的节点不合并", () => {
@@ -269,13 +277,15 @@ describe("planLogistics — 聚合后的派单语义", () => {
 
     const reqA = plan.requests.filter(r => r.origin === contractA.id);
     const reqB = plan.requests.filter(r => r.origin === contractB.id);
+    const reqAFirst = must(reqA[0], "合同 A 请求");
+    const reqBFirst = must(reqB[0], "合同 B 请求");
 
     expect(reqA).toHaveLength(1);
-    expect(reqA[0]!.amount).toBe(500); // min(500, demandLeft=800)
+    expect(reqAFirst.amount).toBe(500); // min(500, demandLeft=800)
     expect(reqB).toHaveLength(1);
-    expect(reqB[0]!.amount).toBe(300); // min(500, demandLeft=800-500=300)
+    expect(reqBFirst.amount).toBe(300); // min(500, demandLeft=800-500=300)
     // 共享额度合计不越过聚合缺口
-    expect(reqA[0]!.amount + reqB[0]!.amount).toBe(800);
+    expect(reqAFirst.amount + reqBFirst.amount).toBe(800);
   });
 
   it("ad-hoc 对同键多来源只产出单条全额请求（300+500 合并为 800）", () => {
@@ -301,11 +311,12 @@ describe("planLogistics — 聚合后的派单语义", () => {
     );
 
     const adhocReqs = plan.requests.filter(r => r.origin === "deficit-adhoc");
+    const adhoc = must(adhocReqs[0], "ad-hoc 请求");
 
     expect(adhocReqs).toHaveLength(1);
-    expect(adhocReqs[0]!.amount).toBe(800);
-    expect(adhocReqs[0]!.destination.room).toBe("W2N1");
-    expect(adhocReqs[0]!.priority).toBe(1); // 聚合取最急来源的优先级
+    expect(adhoc.amount).toBe(800);
+    expect(adhoc.destination.room).toBe("W2N1");
+    expect(adhoc.priority).toBe(1); // 聚合取最急来源的优先级
   });
 });
 
@@ -314,13 +325,14 @@ describe("planLogistics — 聚合后的派单语义", () => {
 describe("detectSupplyDemand — 补给送达房语义", () => {
   it("advance 相位且编队含 boosted 成员：产出 deliveryRoom = warPlan.sponsor（sponsor 储备，非前线交付）", () => {
     const result = detectSupplyDemand(squadWithBoosted(true), warPlanOf("advance"), TICK);
+    const supplyDemand = must(result, "advance 相位补给需求");
 
     expect(result).not.toBeNull();
-    expect(result!.deliveryRoom).toBe("W1N1"); // sponsor 储备
-    expect(result!.deliveryRoom).not.toBe("W5N5"); // 不是前线目标房
-    expect(result!.resource).toBe("energy");
-    expect(result!.amount).toBe(200); // 1 名 boosted 成员 × 200
-    expect(result!.squadId).toBe("squad-1");
+    expect(supplyDemand.deliveryRoom).toBe("W1N1"); // sponsor 储备
+    expect(supplyDemand.deliveryRoom).not.toBe("W5N5"); // 不是前线目标房
+    expect(supplyDemand.resource).toBe("energy");
+    expect(supplyDemand.amount).toBe(200); // 1 名 boosted 成员 × 200
+    expect(supplyDemand.squadId).toBe("squad-1");
   });
 
   it("build 相位（编队在 home）不产出补给需求", () => {

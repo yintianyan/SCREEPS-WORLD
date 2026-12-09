@@ -80,7 +80,7 @@ describe("expansion-planner 的源码形状", () => {
 });
 
 describe("recordStrategicInputStale 的落账行为", () => {
-  const G = () => globalThis as any;
+  const G = (): { Memory: unknown } => globalThis as unknown as { Memory: unknown };
   let savedMemory: unknown;
 
   afterEach(() => {

@@ -15,7 +15,7 @@ const ROOM = "W7N4";
 const ERR_RCL_NOT_ENOUGH = -14;
 const ERR_NOT_ENOUGH_ENERGY = -6;
 
-function mockSpawn(behavior: () => number, id: string): any {
+function mockSpawn(behavior: () => number, id: string): StructureSpawn {
   return {
     id,
     structureType: "spawn",
@@ -23,7 +23,7 @@ function mockSpawn(behavior: () => number, id: string): any {
     room: { energyAvailable: 1300, energyCapacityAvailable: 1300 },
     spawnCreep: vi.fn(behavior),
     pos: mockPos(),
-  };
+  } as unknown as StructureSpawn;
 }
 
 function makeRequest(key: string): SpawnRequest {
@@ -36,7 +36,7 @@ function makeRequest(key: string): SpawnRequest {
     // [carry,carry,move,move] = 200 能量，1300 预算下全部闸门放行。
     body: ["carry", "carry", "move", "move"] as BodyPartConstant[],
     memory: { role: "hauler", home: ROOM, mode: "acquire" } as CreepMemory,
-    createdAt: (globalThis as any).Game.time,
+    createdAt: (globalThis as unknown as { Game: { time: number } }).Game.time,
     retries: 0,
   };
 }

@@ -41,6 +41,26 @@ import { isJsError } from "../../support/errors";
 const HOME = "W0N1";
 const TARGET = "W1N1";
 
+/** 引擎 world 调试 API（screeps-server 未导出类型，运行时由 private-server 提供）。 */
+interface WorldDebugApi {
+  addBot(opts: {
+    username: string;
+    room: string;
+    x: number;
+    y: number;
+    cpu: number;
+    cpuAvailable: number;
+    modules: Record<string, string>;
+  }): Promise<unknown>;
+  addRoomObject(
+    room: string,
+    type: string,
+    x: number,
+    y: number,
+    props: Record<string, unknown>,
+  ): Promise<unknown>;
+}
+
 interface ProbeSample {
   tick: number;
   posture: string;
@@ -89,12 +109,12 @@ function parseDemob(logs: string[]): DemobEvent[] {
     return m
       ? [
           {
-            tick: Number(m[1]!),
-            target: m[2]!,
-            outcome: m[3]!,
-            intelAge: m[4]!,
-            blacklist: Number(m[5]!),
-            reason: Number(m[6]!),
+            tick: Number(m[1]),
+            target: m[2] ?? "",
+            outcome: m[3] ?? "",
+            intelAge: m[4] ?? "",
+            blacklist: Number(m[5]),
+            reason: Number(m[6]),
           },
         ]
       : [];
@@ -112,7 +132,7 @@ async function setupWar(withTower: boolean): Promise<ScenarioRunner> {
     objects: [controller(10, 10, 1), source(10, 40), source(40, 10), mineral(40, 40)],
   };
   const home = standardRoom(HOME, 300, 6);
-  home.objects!.push(
+  (home.objects ??= []).push(
     { type: "tower", x: 20, y: 20, props: { energy: 1000, energyCapacity: 1000 } },
     { type: "storage", x: 24, y: 30, props: { store: { energy: 60000 } } },
     { type: "extension", x: 22, y: 22, props: { energy: 50, energyCapacity: 50 } },
@@ -136,7 +156,7 @@ async function setupWar(withTower: boolean): Promise<ScenarioRunner> {
   });
   await injectEnemyRoom(runner, TARGET, "Enemy", 1);
   // 敌方 bot 塔防 AI（真实战损源）。
-  await (runner.server.server.world as any).addBot({
+  await (runner.server.server.world as unknown as WorldDebugApi).addBot({
     username: "Enemy",
     room: TARGET,
     x: 30,
@@ -331,9 +351,15 @@ async function runWar(
       // 攻占：删除有主 controller 并重建无主 controller——$set user:null 可能
       // 被引擎/存储层忽略，删除重建保证 owner getter 返回 undefined。
       await db["rooms.objects"].removeWhere({ room: TARGET, type: "controller" });
-      await (runner.server.server.world as any).addRoomObject(TARGET, "controller", 10, 10, {
-        level: 0,
-      });
+      await (runner.server.server.world as unknown as WorldDebugApi).addRoomObject(
+        TARGET,
+        "controller",
+        10,
+        10,
+        {
+          level: 0,
+        },
+      );
     }
     // 预置 warPlan（it-2）：必须在拆除主房 spawn **之后**（同一 stage 顺序保证）
     // 且 war 姿态已确立。原因：spawn 在则会真实孵化编队去拆塔——敌塔 hits 仅
@@ -368,7 +394,8 @@ async function runWar(
       if (sample) probes.push(sample);
       if (/demobilize|war:|posture |WarOutcome/.test(l)) warLogs.push(l.slice(0, 400));
     }
-    const last = snaps.at(-1)!;
+    const last = snaps.at(-1);
+    if (!last) throw new Error("runTicks 未返回快照样本");
     const mem = await runner.bot.getMemory();
     posture.push(`t${last.tick}:${mem?.kernel?.strategy?.posture ?? "?"}`);
   }
@@ -414,7 +441,7 @@ describe("E2E-024 战后核验 — BIZ-9 单写者契约下的战争生命周期
     // war 窗口实际终点：最后一个 war 姿态样本（样本 i 的读数 tick = (i+1)*250）。
     let lastWarTick = warTick;
     for (let i = posture.length - 1; i > warFirstIdx; i--) {
-      if (posture[i]!.endsWith(":war")) {
+      if (posture[i]?.endsWith(":war")) {
         lastWarTick = (i + 1) * 250;
         break;
       }
@@ -441,26 +468,26 @@ describe("E2E-024 战后核验 — BIZ-9 单写者契约下的战争生命周期
       `stats.warStall 未落账——war-planner 停滞不可见（BIZ-9 可观测性缺失）`,
     ).toBeDefined();
     expect(
-      warStall!.count,
-      `warStall.count=${warStall!.count} 应 >0——war 姿态下停滞未被记录`,
+      warStall?.count,
+      `warStall.count=${warStall?.count} 应 >0——war 姿态下停滞未被记录`,
     ).toBeGreaterThan(0);
     expect(
-      warStall!.lastAt,
-      `warStall.lastAt=${warStall!.lastAt} 应 ≥ war 确立 tick ${warTick}`,
+      warStall?.lastAt,
+      `warStall.lastAt=${warStall?.lastAt} 应 ≥ war 确立 tick ${warTick}`,
     ).toBeGreaterThanOrEqual(warTick);
     // lastAt 追踪到停滞窗口末期：war 收束发生在最后一个 war 样本之后的 250t
     // 采样间隙内，收束前最后一次落账 ≥ 最后 war 样本读数 tick。
     expect(
-      warStall!.lastAt,
-      `warStall.lastAt=${warStall!.lastAt} 应追踪到 war 窗口末期（≥${lastWarTick}）`,
+      warStall?.lastAt,
+      `warStall.lastAt=${warStall?.lastAt} 应追踪到 war 窗口末期（≥${lastWarTick}）`,
     ).toBeGreaterThanOrEqual(lastWarTick);
     // 同 tick 节流（BIZ-9 可观测性契约）：war-planner interval=10 每 interval 至多
     // 记 1 次 → count ≤ 窗口 tick 数 / 10。缓冲 40 覆盖 war 达成判定与实际首记之间
     // 的采样粒度差（≤250t/10=25）+ 节拍相位差。
-    const stallWindowTicks = warStall!.lastAt - warTick;
+    const stallWindowTicks = (warStall?.lastAt ?? 0) - warTick;
     expect(
-      warStall!.count,
-      `warStall.count=${warStall!.count} 超过节流上界 ${Math.floor(stallWindowTicks / 10) + 40} ` +
+      warStall?.count,
+      `warStall.count=${warStall?.count} 超过节流上界 ${Math.floor(stallWindowTicks / 10) + 40} ` +
         `（窗口 ${stallWindowTicks}t）——同 tick 节流失效或重复计数`,
     ).toBeLessThanOrEqual(Math.floor(stallWindowTicks / 10) + 40);
     expect(errors, `全程检测到 JS 错误 ${errors} 条`).toBe(0);
@@ -506,16 +533,16 @@ describe("E2E-024 战后核验 — BIZ-9 单写者契约下的战争生命周期
     // 收摊由姿态翻转触发（reason=0 POSTURE）——canonical 覆盖预置计划会先走
     // TARGET_SWITCH(5) recall 且无 demobilize 日志，此断言同时是单写者旁证。
     expect(
-      verdict!.reason,
-      `收摊原因 reason=${verdict!.reason} ≠ 0（POSTURE）——预置计划被其他路径收摊`,
+      verdict?.reason,
+      `收摊原因 reason=${verdict?.reason} ≠ 0（POSTURE）——预置计划被其他路径收摊`,
     ).toBe(0);
     // 核验 = failure（核验时点 fresh fact towers=1——塔未破不判胜）。
     expect(
-      verdict!.outcome,
-      `裁决 outcome=${verdict!.outcome} ≠ failure——fresh fact + 塔在应判未胜`,
+      verdict?.outcome,
+      `裁决 outcome=${verdict?.outcome} ≠ failure——fresh fact + 塔在应判未胜`,
     ).toBe("failure");
     // 满额冷却 20000t（对照：unknown→10000 半额、success→无黑名单，单测层）。
-    expect(verdict!.blacklist, `failure 核验黑名单 ${verdict!.blacklist}t ≠ 满额 20000t`).toBe(
+    expect(verdict?.blacklist, `failure 核验黑名单 ${verdict?.blacklist}t ≠ 满额 20000t`).toBe(
       20000,
     );
     expect(blAfter, `核验后 warBlacklist 未登记 ${TARGET}`).toBeDefined();
@@ -525,8 +552,8 @@ describe("E2E-024 战后核验 — BIZ-9 单写者契约下的战争生命周期
       const until = m ? Number(m[1]) : 0;
       expect(
         until,
-        `黑名单冷却不足（bl=${blRaw}，核验 tick=${verdict!.tick}）——failure 应满额 20000t`,
-      ).toBeGreaterThanOrEqual(verdict!.tick + 19000);
+        `黑名单冷却不足（bl=${blRaw}，核验 tick=${verdict?.tick}）——failure 应满额 20000t`,
+      ).toBeGreaterThanOrEqual((verdict?.tick ?? 0) + 19000);
     }
     // 核验后 plan 清除（收摊执行）。
     const planGone = afterVerdict.filter(s => s.targetRoom !== TARGET);

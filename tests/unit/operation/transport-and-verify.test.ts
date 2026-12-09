@@ -164,12 +164,15 @@ describe("Room Registry", () => {
       ["B", makeRegistryEntry(makeProfile({ roomName: "B" }), 100000, TICK)],
     ]);
     // 需要手动设置 canExport
-    registry.get("A")!.canExport = true;
-    registry.get("B")!.canExport = true;
+    const entryA = registry.get("A");
+    const entryB = registry.get("B");
+    if (!entryA || !entryB) throw new Error("registry entries A/B should exist");
+    entryA.canExport = true;
+    entryB.canExport = true;
 
     const surplus = getSurplusRooms(registry);
-    expect(surplus[0]!.roomName).toBe("B");
-    expect(surplus[1]!.roomName).toBe("A");
+    expect(surplus[0]?.roomName).toBe("B");
+    expect(surplus[1]?.roomName).toBe("A");
   });
 
   it("getDeficitRooms 按 riskBuffer 升序", () => {
@@ -177,12 +180,15 @@ describe("Room Registry", () => {
       ["A", makeRegistryEntry(makeProfile({ roomName: "A", riskBuffer: 500 }), 0, TICK)],
       ["B", makeRegistryEntry(makeProfile({ roomName: "B", riskBuffer: 100 }), 0, TICK)],
     ]);
-    registry.get("A")!.needsAid = true;
-    registry.get("B")!.needsAid = true;
+    const entryA = registry.get("A");
+    const entryB = registry.get("B");
+    if (!entryA || !entryB) throw new Error("registry entries A/B should exist");
+    entryA.needsAid = true;
+    entryB.needsAid = true;
 
     const deficit = getDeficitRooms(registry);
-    expect(deficit[0]!.roomName).toBe("B");
-    expect(deficit[1]!.roomName).toBe("A");
+    expect(deficit[0]?.roomName).toBe("B");
+    expect(deficit[1]?.roomName).toBe("A");
   });
 
   it("getRoom / removeRoom", () => {
@@ -204,12 +210,15 @@ describe("Operation Failure 完整链路", () => {
 
     // 模拟失败链路
     // blocked → retry → blocked → retry → blocked → maxRetries → failed
-    ops[0] = markBlocked(ops[0]!, TICK, "fail1").op;
-    ops[0] = markReady(ops[0]!, TICK + 10).op; // markReady instead of retryFromBlocked for test simplicity
+    let op = ops[0];
+    if (!op) throw new Error("operation should exist");
+    op = markBlocked(op, TICK, "fail1").op;
+    op = markReady(op, TICK + 10).op; // markReady instead of retryFromBlocked for test simplicity
 
     // 直接标记失败
-    ops[0] = markFailed(ops[0]!, TICK + 20, "max retries").op;
-    expect(ops[0]!.status).toBe("failed");
+    op = markFailed(op, TICK + 20, "max retries").op;
+    ops[0] = op;
+    expect(op.status).toBe("failed");
 
     // 终态归档
     const pruned = pruneTerminal(ops);
@@ -237,7 +246,7 @@ describe("Dedup 工具", () => {
     const ops = [createOperation("W1N1", "W2N1", "energy", 1000, 1, TICK + 2000, TICK)];
     const found = findActiveOperation(ops, "W1N1", "W2N1", "energy");
     expect(found).toBeDefined();
-    expect(found!.id).toBe("supply:W1N1:W2N1:energy");
+    expect(found?.id).toBe("supply:W1N1:W2N1:energy");
   });
 
   it("filterActive / filterTerminal 分离", () => {

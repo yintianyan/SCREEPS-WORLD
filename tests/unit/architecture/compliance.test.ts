@@ -29,7 +29,7 @@ function importsOf(file: string): { resolved: string; isType: boolean }[] {
     const stmt = m[0];
     const specMatch = stmt.match(specRe);
     if (!specMatch) continue;
-    const spec = specMatch[1]!;
+    const spec = specMatch[1] ?? "";
     if (!spec.startsWith(".")) continue;
     const base = resolve(file, "..", spec);
     const candidates = [base, `${base}.ts`, join(base, "index.ts")];
@@ -247,7 +247,7 @@ describe("无循环依赖", () => {
       graph.set(f, new Set());
       for (const imp of importsOf(f)) {
         if (imp.isType) continue;
-        if (imp.resolved.startsWith(SRC)) graph.get(f)!.add(imp.resolved);
+        if (imp.resolved.startsWith(SRC)) graph.get(f)?.add(imp.resolved);
       }
     }
     const WHITE = 0,
@@ -284,10 +284,12 @@ describe("bootstrap 注册集合一致性", () => {
 
   // 提取 registerSystem(...) 调用中的参数标识符
   const systemCalls = [...bootstrapSrc.matchAll(/\.registerSystem\(\s*(\w+)\s*\)/g)].map(
-    m => m[1]!,
+    m => m[1] ?? "",
   );
   // 提取 registerRole(...) 调用中的参数标识符
-  const roleCalls = [...bootstrapSrc.matchAll(/\.registerRole\(\s*(\w+)\s*\)/g)].map(m => m[1]!);
+  const roleCalls = [...bootstrapSrc.matchAll(/\.registerRole\(\s*(\w+)\s*\)/g)].map(
+    m => m[1] ?? "",
+  );
 
   it("每个 registerSystem 参数都有对应 import 声明", () => {
     const missing: string[] = [];
@@ -317,7 +319,7 @@ describe("bootstrap 注册集合一致性", () => {
     const importRe = /import\s+(?:type\s+)?[^{]*\{[^}]*\}\s+from\s+["'](\.\.\/[^"']+)["']/g;
     let m: RegExpExecArray | null;
     while ((m = importRe.exec(bootstrapSrc)) !== null) {
-      const spec = m[1]!;
+      const spec = m[1] ?? "";
       const resolved = resolve(SRC, spec.replace(/^\.\.\//, "./"));
       const tsFile = `${resolved}.ts`;
       try {
@@ -474,14 +476,14 @@ describe("同名导出唯一（定义权守卫）", () => {
       for (const m of text.matchAll(
         /^export\s+(?:type|interface|enum|class|const)\s+([A-Za-z_$][\w$]*)/gm,
       )) {
-        const name = m[1]!;
+        const name = m[1] ?? "";
         if (!defs.has(name)) defs.set(name, new Set());
-        defs.get(name)!.add(rel);
+        defs.get(name)?.add(rel);
       }
     }
     const dupes = [...defs.entries()].filter(([, files]) => files.size > 1);
     const bad = dupes.filter(([n]) => !EXEMPT.has(n));
-    const stale = [...EXEMPT].filter(n => !defs.has(n) || defs.get(n)!.size <= 1);
+    const stale = [...EXEMPT].filter(n => !defs.has(n) || (defs.get(n)?.size ?? 0) <= 1);
     expect(
       bad.map(([n, files]) => `${n}: ${[...files].join(", ")}`),
       `同名导出未登记豁免——先收编概念，再考虑登记: ${bad.map(([n]) => n).join(", ")}`,

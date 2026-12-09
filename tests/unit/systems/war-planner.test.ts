@@ -7,15 +7,62 @@ import { globalCache } from "../../../src/kernel/global-cache";
 import { mockContext, mockSnapshot, resetGlobals, syncSquadIndex } from "../../support/factories";
 import { CONFIG } from "../../../src/config";
 import { NUKE_ENERGY_COST, NUKE_GHODIUM_COST } from "../../../src/domain/war/planning";
+import type { GameEvent } from "../../../src/kernel/event-log";
 
 const TICK = 1000;
+
+/** 出队请求沙箱形状（本文件只读写这些字段，其余字段走索引签名）。 */
+interface SpawnRequestShell {
+  key?: string;
+  role?: string;
+  home?: string;
+  memory: Record<string, unknown>;
+  body?: unknown;
+  [key: string]: unknown;
+}
+
+/** 编队成员沙箱形状（Game.creeps 值）。 */
+interface CreepShell {
+  memory: Record<string, unknown>;
+  body?: { type: string; boost?: string }[];
+}
+
+/** 测试沙箱全局视图 — resetGlobals 已铺底，字段按本文件实际读写建模为必需，
+ * 避免 (g()) 散落；运行时未赋值的字段恰是断言期望 undefined 的场景。 */
+interface TestGlobal {
+  Memory: {
+    schemaVersion: number;
+    creeps: Record<string, unknown>;
+    rooms: Record<string, { spawnQueue: SpawnRequestShell[] }>;
+    kernel: {
+      strategy?: Record<string, unknown>;
+      warPlan: Record<string, unknown>;
+      warBlacklist: Record<string, number>;
+      warStandDownUntil: number;
+      warIntelLost: { room: string; since: number };
+    };
+  };
+  Game: {
+    time: number;
+    rooms: Record<string, unknown>;
+    creeps: Record<string, CreepShell>;
+  };
+  eventBuffer?: { events: GameEvent[] };
+  energyLedger?: { rooms?: Record<string, { industrialSpend?: number; nukeSpend?: number }> };
+}
+
+const g = (): TestGlobal => globalThis as unknown as TestGlobal;
+
+/** 空 kernel 桩 — 必填字段的运行时缺席恰是断言期望读到 undefined 的场景，
+ * 断言用例从不读缺失字段的属性（那会先在 toBeUndefined 上失败）。 */
+const emptyKernel = (): TestGlobal["Memory"]["kernel"] => ({}) as TestGlobal["Memory"]["kernel"];
 
 beforeEach(() => {
   resetGlobals();
 });
 
 function setPosture(posture: "develop" | "expand" | "fortify" | "war"): void {
-  (globalThis as any).Memory.kernel.strategy = {
+  g().Memory.kernel.strategy = {
     posture,
     since: 900,
     expansionAllowed: posture === "expand",
@@ -37,11 +84,11 @@ function seedIntel(entries: Record<string, Record<string, unknown>>): void {
 }
 
 /** 建立 home 房：我方控制器 + 邻居情报（默认 W6N4 合格 / W6N5 SK 不合格）。 */
-function setupHome(extraIntel: Record<string, any> = {}): void {
-  (globalThis as any).Game.rooms = {
+function setupHome(extraIntel: Record<string, Record<string, unknown>> = {}): void {
+  g().Game.rooms = {
     W7N4: { controller: { my: true, owner: { username: "Me" } } },
   };
-  (globalThis as any).Memory.rooms.W7N4 = { spawnQueue: [] };
+  g().Memory.rooms.W7N4 = { spawnQueue: [] };
   seedIntel({
     W6N4: { owner: "Enemy", towers: 0 },
     W6N5: { kind: "sk", owner: "Enemy", towers: 0 },
@@ -52,7 +99,7 @@ function setupHome(extraIntel: Record<string, any> = {}): void {
 /** 在役编队计数（live）— heal-tank：attacker + healer 都计入编制。
  * boosted：注入 body 带 boost 标记的成员数（自下而上派生口径与生产一致）。 */
 function setLiveSquad(attackers: number, healers = 0, boosted = 0): void {
-  const creeps: Record<string, any> = {};
+  const creeps: Record<string, CreepShell> = {};
   let boostedLeft = boosted;
   const bodyFor = (): { type: string; boost?: string }[] =>
     boostedLeft-- > 0
@@ -70,15 +117,15 @@ function setLiveSquad(attackers: number, healers = 0, boosted = 0): void {
       body: bodyFor(),
     };
   }
-  (globalThis as any).Game.creeps = creeps;
+  g().Game.creeps = creeps;
   syncSquadIndex();
 }
 
 /** 预置一条既有战争计划（BIZ-9 单写者：warPlan 唯一写者是 war-planning-system 的
  * writeCompatibleWarPlan，本文件只测 war-planner 的消费侧，不再断言"发布"）。
  * 不带 a5ForceReq = 部署前存量计划形态：编制走 squadSize + decideHealerCount 口径。 */
-function seedWarPlan(overrides: Record<string, any> = {}): void {
-  (globalThis as any).Memory.kernel.warPlan = {
+function seedWarPlan(overrides: Record<string, unknown> = {}): void {
+  g().Memory.kernel.warPlan = {
     targetRoom: "W6N4",
     sponsor: "W7N4",
     squadSize: 3,
@@ -91,21 +138,21 @@ function seedWarPlan(overrides: Record<string, any> = {}): void {
 }
 
 /** 读取 WarOutcome 事件（kind=23）列表。 */
-function warOutcomeEvents(): any[] {
-  const events = (globalThis as any).eventBuffer?.events ?? [];
-  return events.filter((e: any) => e.k === 23);
+function warOutcomeEvents(): GameEvent[] {
+  const events = g().eventBuffer?.events ?? [];
+  return events.filter(e => e.k === 23);
 }
 
 describe("姿态消费与编队孵化", () => {
   it("war 姿态 + 既有计划 → 按 build 相位推 attacker + healer 首请求（不覆写计划）", () => {
-    (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
+    g().Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: emptyKernel() };
     setupHome();
     setPosture("war");
     seedWarPlan();
 
     warPlannerSystem.run(mockContext(mockSnapshot()));
 
-    const plan = (globalThis as any).Memory.kernel.warPlan;
+    const plan = g().Memory.kernel.warPlan;
     // 消费侧只读：计划的归属字段保持唯一写者写入的原值。
     expect(plan.targetRoom).toBe("W6N4");
     expect(plan.sponsor).toBe("W7N4");
@@ -114,22 +161,22 @@ describe("姿态消费与编队孵化", () => {
     // heal-tank：同轮补 attacker(1) + healer(1) 两个请求。
     expect(plan.spawned).toBe(2);
 
-    const queue = (globalThis as any).Memory.rooms.W7N4.spawnQueue;
+    const queue = g().Memory.rooms.W7N4?.spawnQueue ?? [];
     expect(queue.length).toBe(2);
-    const roles = queue.map((r: any) => r.role).sort();
+    const roles = queue.map(r => r.role).sort();
     expect(roles).toEqual(["attacker", "healer"]);
-    expect(queue[0].memory.remoteTarget).toBe("W6N4");
+    expect(queue[0]?.memory.remoteTarget).toBe("W6N4");
   });
 
   it("编队缺口逐步补齐到合计编制（key 稳定不重复，spawned 同步累计）", () => {
-    (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
+    g().Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: emptyKernel() };
     setupHome();
     setPosture("war");
     seedWarPlan();
 
     const ctx = mockContext(mockSnapshot());
     warPlannerSystem.run(ctx);
-    const queue = (globalThis as any).Memory.rooms.W7N4.spawnQueue;
+    const queue = g().Memory.rooms.W7N4?.spawnQueue ?? [];
     // 每轮每 role 至多 1 个新 key：首轮 attacker + healer。
     expect(queue.length).toBe(2);
 
@@ -142,11 +189,11 @@ describe("姿态消费与编队孵化", () => {
     expect(queue.length).toBe(5);
 
     // spawned 只随新 key 递增：与队列长度一致。
-    expect((globalThis as any).Memory.kernel.warPlan.spawned).toBe(5);
+    expect(g().Memory.kernel.warPlan.spawned).toBe(5);
   });
 
   it("在役满编（attacker+healer 合计 ≥ 编制）→ phase advance，不再补请求", () => {
-    (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
+    g().Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: emptyKernel() };
     setupHome();
     setPosture("war");
     seedWarPlan();
@@ -155,14 +202,14 @@ describe("姿态消费与编队孵化", () => {
 
     warPlannerSystem.run(mockContext(mockSnapshot()));
 
-    const plan = (globalThis as any).Memory.kernel.warPlan;
+    const plan = g().Memory.kernel.warPlan;
     expect(plan.phase).toBe("advance");
     expect(plan.spawned).toBe(0); // 满编 — 无新提交
-    expect((globalThis as any).Memory.rooms.W7N4.spawnQueue).toHaveLength(0);
+    expect(g().Memory.rooms.W7N4?.spawnQueue).toHaveLength(0);
   });
 
   it("只有 attacker 满（缺 healer）→ 仍 build 相位（缺奶不成编队）", () => {
-    (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
+    g().Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: emptyKernel() };
     setupHome();
     setPosture("war");
     seedWarPlan();
@@ -170,12 +217,12 @@ describe("姿态消费与编队孵化", () => {
 
     warPlannerSystem.run(mockContext(mockSnapshot()));
 
-    const plan = (globalThis as any).Memory.kernel.warPlan;
+    const plan = g().Memory.kernel.warPlan;
     expect(plan.phase).toBe("build");
     // 只补 healer 缺口。
-    const queue = (globalThis as any).Memory.rooms.W7N4.spawnQueue;
+    const queue = g().Memory.rooms.W7N4?.spawnQueue ?? [];
     expect(queue).toHaveLength(1);
-    expect(queue[0].role).toBe("healer");
+    expect(queue[0]?.role).toBe("healer");
   });
 
   // 「无合格目标 → 不发布 warPlan」已随 legacy 选靶退役删除（BIZ-9）：
@@ -183,8 +230,8 @@ describe("姿态消费与编队孵化", () => {
 });
 
 describe("收摊与战后核验", () => {
-  function warPlanFixture(overrides: Record<string, any> = {}): void {
-    (globalThis as any).Memory = {
+  function warPlanFixture(overrides: Record<string, unknown> = {}): void {
+    g().Memory = {
       schemaVersion: 27,
       creeps: {},
       rooms: {
@@ -205,6 +252,8 @@ describe("收摊与战后核验", () => {
         },
       },
       kernel: {
+        // 其余 kernel 字段运行时缺席，仅用于满足类型必填（断言恰好期望 undefined）。
+        ...emptyKernel(),
         strategy: {
           posture: "war",
           since: 900,
@@ -221,7 +270,7 @@ describe("收摊与战后核验", () => {
         },
       },
     };
-    (globalThis as any).Game.creeps = {
+    g().Game.creeps = {
       a1: { memory: { role: "attacker", home: "W7N4", remoteTarget: "W6N4" } },
       h1: { memory: { role: "healer", home: "W7N4", remoteTarget: "W6N4" } },
     };
@@ -235,15 +284,13 @@ describe("收摊与战后核验", () => {
 
     warPlannerSystem.run(mockContext(mockSnapshot()));
 
-    expect((globalThis as any).Memory.kernel.warPlan).toBeUndefined();
-    expect((globalThis as any).Memory.rooms.W7N4.spawnQueue).toHaveLength(0);
-    expect((globalThis as any).Game.creeps.a1.memory.recycle).toBe(true);
+    expect(g().Memory.kernel.warPlan).toBeUndefined();
+    expect(g().Memory.rooms.W7N4?.spawnQueue).toHaveLength(0);
+    expect(g().Game.creeps.a1?.memory.recycle).toBe(true);
     // heal-tank：healer 与 attacker 同收（独存奶车无意义）。
-    expect((globalThis as any).Game.creeps.h1.memory.recycle).toBe(true);
+    expect(g().Game.creeps.h1?.memory.recycle).toBe(true);
     // 塔网未清零（towersSeen=2，intel towers=1）且敌主仍在 → failure → 黑名单。
-    expect((globalThis as any).Memory.kernel.warBlacklist.W6N4).toBe(
-      TICK + CONFIG.war.warBlacklistTicks,
-    );
+    expect(g().Memory.kernel.warBlacklist.W6N4).toBe(TICK + CONFIG.war.warBlacklistTicks);
     // 黑匣子事件：outcome=failure(1)。
     expect(warOutcomeEvents()[0]?.d?.[0]).toBe(1);
   });
@@ -255,7 +302,7 @@ describe("收摊与战后核验", () => {
 
     warPlannerSystem.run(mockContext(mockSnapshot()));
 
-    expect((globalThis as any).Memory.kernel.warBlacklist).toBeUndefined();
+    expect(g().Memory.kernel.warBlacklist).toBeUndefined();
     expect(warOutcomeEvents()[0]?.d?.[0]).toBe(0);
   });
 
@@ -266,7 +313,7 @@ describe("收摊与战后核验", () => {
 
     warPlannerSystem.run(mockContext(mockSnapshot()));
 
-    expect((globalThis as any).Memory.kernel.warBlacklist).toBeUndefined();
+    expect(g().Memory.kernel.warBlacklist).toBeUndefined();
     expect(warOutcomeEvents()[0]?.d?.[0]).toBe(0);
   });
 
@@ -280,7 +327,7 @@ describe("收摊与战后核验", () => {
     warPlannerSystem.run(mockContext(mockSnapshot()));
 
     // unknown → 半额冷却。
-    expect((globalThis as any).Memory.kernel.warBlacklist.W6N4).toBe(
+    expect(g().Memory.kernel.warBlacklist.W6N4).toBe(
       TICK + Math.floor(CONFIG.war.warBlacklistTicks / 2),
     );
     expect(warOutcomeEvents()[0]?.d?.[0]).toBe(2);
@@ -294,7 +341,7 @@ describe("收摊与战后核验", () => {
     warPlannerSystem.run(mockContext(mockSnapshot()));
 
     // unknown 用半额冷却 — intel 过期不是目标的错。
-    expect((globalThis as any).Memory.kernel.warBlacklist.W6N4).toBe(
+    expect(g().Memory.kernel.warBlacklist.W6N4).toBe(
       TICK + Math.floor(CONFIG.war.warBlacklistTicks / 2),
     );
     expect(warOutcomeEvents()[0]?.d?.[0]).toBe(2);
@@ -307,8 +354,8 @@ describe("收摊与战后核验", () => {
     demobilize(TICK, 0);
     demobilize(TICK, 0);
 
-    expect((globalThis as any).Memory.kernel.warPlan).toBeUndefined();
-    expect((globalThis as any).Game.creeps.a1.memory.recycle).toBe(true);
+    expect(g().Memory.kernel.warPlan).toBeUndefined();
+    expect(g().Game.creeps.a1?.memory.recycle).toBe(true);
     // 第二次调用无计划可收 — 事件只记一次。
     expect(warOutcomeEvents()).toHaveLength(1);
   });
@@ -316,10 +363,10 @@ describe("收摊与战后核验", () => {
 
 describe("战损止损与波次相位", () => {
   it("spawned 超合计编制 × casualtyMultiplier → 收摊（attrition）+ 黑名单 + 整军休战", () => {
-    (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
+    g().Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: emptyKernel() };
     setupHome();
     setPosture("war");
-    (globalThis as any).Memory.kernel.warPlan = {
+    g().Memory.kernel.warPlan = {
       targetRoom: "W6N4",
       sponsor: "W7N4",
       squadSize: 3,
@@ -331,53 +378,49 @@ describe("战损止损与波次相位", () => {
 
     warPlannerSystem.run(mockContext(mockSnapshot()));
 
-    expect((globalThis as any).Memory.kernel.warPlan).toBeUndefined();
-    expect((globalThis as any).Memory.kernel.warBlacklist.W6N4).toBe(
-      TICK + CONFIG.war.warBlacklistTicks,
-    );
+    expect(g().Memory.kernel.warPlan).toBeUndefined();
+    expect(g().Memory.kernel.warBlacklist.W6N4).toBe(TICK + CONFIG.war.warBlacklistTicks);
     // 整军休战：止损后不立即换目标重开。
-    expect((globalThis as any).Memory.kernel.warStandDownUntil).toBe(
-      TICK + CONFIG.war.standDownTicks,
-    );
+    expect(g().Memory.kernel.warStandDownUntil).toBe(TICK + CONFIG.war.standDownTicks);
     // 收摊原因 = attrition(1)。
     expect(warOutcomeEvents()[0]?.d?.[2]).toBe(1);
   });
 
   it("休战期内（warStandDownUntil 未到）→ 有计划也不补员；到期恢复补员", () => {
-    (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
+    g().Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: emptyKernel() };
     setupHome();
     setPosture("war");
     seedWarPlan();
-    (globalThis as any).Memory.kernel.warStandDownUntil = TICK + 500;
+    g().Memory.kernel.warStandDownUntil = TICK + 500;
 
     warPlannerSystem.run(mockContext(mockSnapshot()));
 
     // 休战闸只挡补员，不撤计划：整军休战期间计划与编队账本原样保留。
-    expect((globalThis as any).Memory.kernel.warPlan).toBeDefined();
-    expect((globalThis as any).Memory.rooms.W7N4.spawnQueue).toHaveLength(0);
+    expect(g().Memory.kernel.warPlan).toBeDefined();
+    expect(g().Memory.rooms.W7N4?.spawnQueue).toHaveLength(0);
 
     // 休战到期 → 恢复补员。
-    (globalThis as any).Memory.kernel.warStandDownUntil = TICK - 1;
+    g().Memory.kernel.warStandDownUntil = TICK - 1;
     warPlannerSystem.run(mockContext(mockSnapshot()));
-    expect((globalThis as any).Memory.rooms.W7N4.spawnQueue).toHaveLength(2);
+    expect(g().Memory.rooms.W7N4?.spawnQueue).toHaveLength(2);
   });
 
   it("姿态退出 war → 清除休战闸（下次 re-war 不被旧休战期卡住）", () => {
-    (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
+    g().Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: emptyKernel() };
     setupHome();
     setPosture("develop");
-    (globalThis as any).Memory.kernel.warStandDownUntil = TICK + 5000;
+    g().Memory.kernel.warStandDownUntil = TICK + 5000;
 
     warPlannerSystem.run(mockContext(mockSnapshot()));
 
-    expect((globalThis as any).Memory.kernel.warStandDownUntil).toBeUndefined();
+    expect(g().Memory.kernel.warStandDownUntil).toBeUndefined();
   });
 
   it("advance 残编（live < squadSize × regroupRatio）→ 回落 build 重组", () => {
-    (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
+    g().Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: emptyKernel() };
     setupHome();
     setPosture("war");
-    (globalThis as any).Memory.kernel.warPlan = {
+    g().Memory.kernel.warPlan = {
       targetRoom: "W6N4",
       sponsor: "W7N4",
       squadSize: 3,
@@ -390,14 +433,14 @@ describe("战损止损与波次相位", () => {
 
     warPlannerSystem.run(mockContext(mockSnapshot()));
 
-    expect((globalThis as any).Memory.kernel.warPlan.phase).toBe("build");
+    expect(g().Memory.kernel.warPlan.phase).toBe("build");
   });
 
   it("build 未满编保持 build；满编才转 advance（迟滞不抖动）", () => {
-    (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
+    g().Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: emptyKernel() };
     setupHome();
     setPosture("war");
-    (globalThis as any).Memory.kernel.warPlan = {
+    g().Memory.kernel.warPlan = {
       targetRoom: "W6N4",
       sponsor: "W7N4",
       squadSize: 3,
@@ -409,17 +452,17 @@ describe("战损止损与波次相位", () => {
     setLiveSquad(2); // 2 ≥ 1.5 但 < 5（合计编制）→ 未满编仍 build
 
     warPlannerSystem.run(mockContext(mockSnapshot()));
-    expect((globalThis as any).Memory.kernel.warPlan.phase).toBe("build");
+    expect(g().Memory.kernel.warPlan.phase).toBe("build");
   });
 
   // 「黑名单目标不被重选（选次优）」已随 legacy 选靶退役删除（BIZ-9）：
   // 黑名单的消费点现在是 war-planning-system 的授权链与下一条的存续期收摊。
 
   it("计划存续期间目标进黑名单 → 立即收摊（防绕过滤选回）", () => {
-    (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
+    g().Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: emptyKernel() };
     setupHome();
     setPosture("war");
-    (globalThis as any).Memory.kernel.warPlan = {
+    g().Memory.kernel.warPlan = {
       targetRoom: "W6N4",
       sponsor: "W7N4",
       squadSize: 3,
@@ -428,21 +471,21 @@ describe("战损止损与波次相位", () => {
       phase: "advance",
       spawned: 3,
     };
-    (globalThis as any).Memory.kernel.warBlacklist = { W6N4: TICK + CONFIG.war.warBlacklistTicks };
+    g().Memory.kernel.warBlacklist = { W6N4: TICK + CONFIG.war.warBlacklistTicks };
 
     warPlannerSystem.run(mockContext(mockSnapshot()));
 
-    expect((globalThis as any).Memory.kernel.warPlan).toBeUndefined();
+    expect(g().Memory.kernel.warPlan).toBeUndefined();
   });
 });
 
 describe("boost 战前强化 — advance 门禁接线", () => {
   /** 建立满编编队（3 攻 + 2 奶 = 合计编制 5）+ 已存在的 build 相位计划。 */
   function setupFullSquad(boosted: number, since = 900): void {
-    (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
+    g().Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: emptyKernel() };
     setupHome();
     setPosture("war");
-    (globalThis as any).Memory.kernel.warPlan = {
+    g().Memory.kernel.warPlan = {
       targetRoom: "W6N4",
       sponsor: "W7N4",
       squadSize: 3,
@@ -456,30 +499,30 @@ describe("boost 战前强化 — advance 门禁接线", () => {
 
   it("sponsor 有 lab + 满编但未全员强化 → 保持 build（等 lab boost 链完成）", () => {
     setupFullSquad(3); // 5 人中 3 人已强化
-    const snap = mockSnapshot({ rcl: 6, labs: [{ id: "L1" } as any] });
+    const snap = mockSnapshot({ rcl: 6, labs: [{ id: "L1" } as unknown as StructureLab] });
 
     warPlannerSystem.run(mockContext(snap));
 
-    expect((globalThis as any).Memory.kernel.warPlan.phase).toBe("build");
+    expect(g().Memory.kernel.warPlan.phase).toBe("build");
   });
 
   it("sponsor 有 lab + 满编且全员强化 → advance（强化完整才出征）", () => {
     setupFullSquad(5);
-    const snap = mockSnapshot({ rcl: 6, labs: [{ id: "L1" } as any] });
+    const snap = mockSnapshot({ rcl: 6, labs: [{ id: "L1" } as unknown as StructureLab] });
 
     warPlannerSystem.run(mockContext(snap));
 
-    expect((globalThis as any).Memory.kernel.warPlan.phase).toBe("advance");
+    expect(g().Memory.kernel.warPlan.phase).toBe("advance");
   });
 
   it("sponsor 有 lab + 宽限期过（since 距今 > boostGraceTicks）→ 豁免裸攻推进", () => {
     // 缺矿房反应链产不出 T3，永久等待等于不打 — 止损链兜底裸攻。
     setupFullSquad(0, TICK - CONFIG.war.boostGraceTicks - 1);
-    const snap = mockSnapshot({ rcl: 6, labs: [{ id: "L1" } as any] });
+    const snap = mockSnapshot({ rcl: 6, labs: [{ id: "L1" } as unknown as StructureLab] });
 
     warPlannerSystem.run(mockContext(snap));
 
-    expect((globalThis as any).Memory.kernel.warPlan.phase).toBe("advance");
+    expect(g().Memory.kernel.warPlan.phase).toBe("advance");
   });
 
   it("sponsor 无 lab → 门禁豁免，满编即 advance（低 RCL 房不受 boost 卡阻）", () => {
@@ -488,7 +531,7 @@ describe("boost 战前强化 — advance 门禁接线", () => {
 
     warPlannerSystem.run(mockContext(mockSnapshot()));
 
-    expect((globalThis as any).Memory.kernel.warPlan.phase).toBe("advance");
+    expect(g().Memory.kernel.warPlan.phase).toBe("advance");
   });
 });
 
@@ -503,14 +546,14 @@ describe("存续期情报复核", () => {
   /** 在指定 tick 跑一轮（intel 的 observedAt 取 payload.lastSeen，与 Game.time 解耦）。 */
   function runAt(tick: number): void {
     const ctx = mockContext(mockSnapshot());
-    (ctx as any).tick = tick;
+    (ctx as unknown as { tick: number }).tick = tick;
     warPlannerSystem.run(ctx);
   }
 
   /** 建局：W6N4 为合法目标（towers:0 ⇒ 威胁短窗 TTL=200，lastSeen=900）。
    * 计划由 seedWarPlan 预置（消费侧测试），首轮 run 即补员 attacker+healer。 */
   function authorizeAt1000(): void {
-    (globalThis as any).Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
+    g().Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: emptyKernel() };
     setupHome();
     setPosture("war");
     seedWarPlan();
@@ -519,7 +562,7 @@ describe("存续期情报复核", () => {
 
   /** 模拟 writeCompatibleWarPlan：用全新对象字面量整体替换 plan。 */
   function rewritePlanObject(): void {
-    const k = (globalThis as any).Memory.kernel;
+    const k = g().Memory.kernel;
     k.warPlan = {
       targetRoom: "W6N4",
       sponsor: "W7N4",
@@ -533,12 +576,12 @@ describe("存续期情报复核", () => {
 
   it("断供当轮即停补员，计划本身继续存续", () => {
     authorizeAt1000();
-    expect((globalThis as any).Memory.kernel.warPlan.spawned).toBe(2); // attacker + healer
+    expect(g().Memory.kernel.warPlan.spawned).toBe(2); // attacker + healer
 
     // age = 1300 − 900 = 400 > ROOM_THREAT_TTL(200) ⇒ 非 fact，证据断了。
     runAt(1300);
 
-    const k = (globalThis as any).Memory.kernel;
+    const k = g().Memory.kernel;
     expect(k.warPlan).toBeDefined(); // 未超容忍窗口 ⇒ 不撤军
     expect(k.warPlan.spawned).toBe(2); // 但不再添人
     expect(k.warIntelLost).toEqual({ room: "W6N4", since: 1300 });
@@ -549,7 +592,7 @@ describe("存续期情报复核", () => {
     runAt(1300); // stamp warIntelLost.since = 1300
     runAt(1300 + CONFIG.war.planIntelBlackoutTicks); // 1500，不严格大于
 
-    const k = (globalThis as any).Memory.kernel;
+    const k = g().Memory.kernel;
     expect(k.warPlan).toBeDefined();
     expect(k.warIntelLost.since).toBe(1300); // 起点不被后续轮次推移
   });
@@ -559,12 +602,12 @@ describe("存续期情报复核", () => {
     runAt(1300); // 断供起点
     runAt(1300 + CONFIG.war.planIntelBlackoutTicks + 1);
 
-    const k = (globalThis as any).Memory.kernel;
+    const k = g().Memory.kernel;
     expect(k.warPlan).toBeUndefined();
     // 收摊原因 = 4（INTEL_STALE），且计划超时（planTimeout=6000）没有背这个锅。
     const events = warOutcomeEvents();
     expect(events.length).toBe(1);
-    expect(events[0].d[2]).toBe(4);
+    expect(events[0]?.d[2]).toBe(4);
     // 断供不是战败判定 ⇒ 不写黑名单（写了就是一次侦察中断换来 1~2 万 tick 的永久放弃）。
     expect(k.warBlacklist?.W6N4).toBeUndefined();
     // 计时器随收摊清除：否则下次重新授权同一目标会一进门就被判断供超窗。
@@ -572,7 +615,8 @@ describe("存续期情报复核", () => {
     // 信号可被 recovery 侧消费（新增 reason 必须进映射表，否则 mapAbortToRecoveryAction 返回 null）。
     const signal = globalCache().warAbortSignals;
     expect(signal?.reason).toBe("INTEL_STALE");
-    expect(mapAbortToRecoveryAction(signal!)).not.toBeNull();
+    if (!signal) throw new Error("缺少 warAbortSignals");
+    expect(mapAbortToRecoveryAction(signal)).not.toBeNull();
   });
 
   it("整体重写 warPlan 不得把断供计时冲零（计时器住在 kernel 而非 plan）", () => {
@@ -582,28 +626,28 @@ describe("存续期情报复核", () => {
     runAt(1300 + CONFIG.war.planIntelBlackoutTicks + 1);
 
     // 若计时器挂在 plan 上，这里会被重新起算 ⇒ 永不撤军（E2E-021 实测 2700 tick 零视野）。
-    expect((globalThis as any).Memory.kernel.warPlan).toBeUndefined();
+    expect(g().Memory.kernel.warPlan).toBeUndefined();
     expect(warOutcomeEvents().at(-1)?.d[2]).toBe(4);
   });
 
   it("视野恢复 → 清断供计时并恢复补员", () => {
     authorizeAt1000();
     runAt(1300); // 断供，停补员
-    expect((globalThis as any).Memory.kernel.warPlan.spawned).toBe(2);
+    expect(g().Memory.kernel.warPlan.spawned).toBe(2);
 
     // 重新观测同一目标（age = 1310 − 1310 = 0 ⇒ fact）。
     seedIntel({ W6N4: { owner: "Enemy", towers: 0, lastSeen: 1310 } });
     runAt(1310);
 
-    const k = (globalThis as any).Memory.kernel;
+    const k = g().Memory.kernel;
     expect(k.warIntelLost).toBeUndefined();
     expect(k.warPlan.spawned).toBeGreaterThan(2); // 补员恢复
   });
 });
 
 describe("核弹发射 — 工业消耗桶", () => {
-  function resStore(resources: Record<string, number>): any {
-    const store: Record<string, any> = { ...resources };
+  function resStore(resources: Record<string, number>): Record<string, number> {
+    const store: Record<string, number> = { ...resources };
     Object.defineProperty(store, "getUsedCapacity", {
       enumerable: false,
       value: (r?: string) =>
@@ -612,12 +656,12 @@ describe("核弹发射 — 工业消耗桶", () => {
     return store;
   }
 
-  function authorize(): any {
-    const g = globalThis as any;
-    g.Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: {} };
+  function authorize(): TestGlobal {
+    const shell = g();
+    shell.Memory = { schemaVersion: 27, creeps: {}, rooms: {}, kernel: emptyKernel() };
     setupHome();
     setPosture("war");
-    g.Memory.kernel.warPlan = {
+    shell.Memory.kernel.warPlan = {
       targetRoom: "W6N4",
       sponsor: "W7N4",
       squadSize: 3,
@@ -626,7 +670,7 @@ describe("核弹发射 — 工业消耗桶", () => {
       phase: "advance",
       spawned: 0,
     };
-    return g;
+    return shell;
   }
 
   it("launchNuke OK → industrialSpend 与 nukeSpend 各记一发当量", () => {
@@ -637,7 +681,11 @@ describe("核弹发射 — 工业消耗桶", () => {
       cooldown: 0,
       launchNuke,
     };
-    const snap = mockSnapshot({ roomName: "W7N4", rcl: 8, nuker: nuker as any });
+    const snap = mockSnapshot({
+      roomName: "W7N4",
+      rcl: 8,
+      nuker: nuker as unknown as StructureNuker,
+    });
 
     warPlannerSystem.run(mockContext(snap));
 
@@ -655,7 +703,11 @@ describe("核弹发射 — 工业消耗桶", () => {
       cooldown: 0,
       launchNuke,
     };
-    const snap = mockSnapshot({ roomName: "W7N4", rcl: 8, nuker: nuker as any });
+    const snap = mockSnapshot({
+      roomName: "W7N4",
+      rcl: 8,
+      nuker: nuker as unknown as StructureNuker,
+    });
 
     warPlannerSystem.run(mockContext(snap));
 

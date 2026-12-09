@@ -34,12 +34,16 @@ import type {
   EmpireHealthResult,
   HealthDimensionScore,
 } from "../../../src/domain/strategy/empire-health";
-import { globalCache } from "../../../src/kernel/global-cache";
+import { globalCache, type GlobalCache } from "../../../src/kernel/global-cache";
 import { mockRoomStateCtx, mockSnapshot, resetGlobals } from "../../support/factories";
+import { must } from "../../support/assertions";
+import type { LogisticsHealthResult } from "../../../src/domain/logistics/logistics-health";
+import type { NetworkHealthResult } from "../../../src/domain/operation/network-health";
 
 const TICK = 8_640_000;
 
-const g = (): any => globalCache() as any;
+/** 全局缓存访问器 — 与生产入口同一类型口径（替代 `(globalThis as any)`）。 */
+const g = (): GlobalCache => globalCache();
 
 /** 构造一个处于临界/降级的健康维度评分。 */
 function dim(name: string, level: "critical" | "degraded"): HealthDimensionScore {
@@ -82,7 +86,7 @@ function node(overrides: Partial<FailureNode> = {}): FailureNode {
 function actionFor(failure: FailureNode): RecoveryAction {
   const action = computeRecoveryPriority(failure, true, null, new Map(), TICK);
   if (!action) throw new Error("冷却表为空时动作不应为 null");
-  return attachFailureRootCauses([action], [failure])[0]!;
+  return must(attachFailureRootCauses([action], [failure])[0], "rootCause 接线后的动作");
 }
 
 beforeEach(() => {
@@ -127,8 +131,15 @@ describe("cause 生产纪律（empire-health 各失败生产点）", () => {
       colonyState: "recovery",
       controllerProgressChangedAt: TICK - 20_000, // 停摆 20000t > 阈值 → development 生产点触发
     } as unknown as RoomMemory;
-    g().logisticsHealth = { level: "degraded", message: "hauler shortage", bottleneckRoom: "W1N1" };
-    g().networkHealth = { level: "degraded", message: "demand gap" };
+    g().logisticsHealth = {
+      level: "degraded",
+      message: "hauler shortage",
+      bottleneckRoom: "W1N1",
+    } as unknown as LogisticsHealthResult;
+    g().networkHealth = {
+      level: "degraded",
+      message: "demand gap",
+    } as unknown as NetworkHealthResult;
 
     const allDimensions = [
       "energy",
@@ -160,8 +171,15 @@ describe("cause 生产纪律（empire-health 各失败生产点）", () => {
       colonyState: "recovery",
       controllerProgressChangedAt: TICK - 20_000,
     } as unknown as RoomMemory;
-    g().logisticsHealth = { level: "degraded", message: "hauler shortage", bottleneckRoom: "W1N1" };
-    g().networkHealth = { level: "degraded", message: "demand gap" };
+    g().logisticsHealth = {
+      level: "degraded",
+      message: "hauler shortage",
+      bottleneckRoom: "W1N1",
+    } as unknown as LogisticsHealthResult;
+    g().networkHealth = {
+      level: "degraded",
+      message: "demand gap",
+    } as unknown as NetworkHealthResult;
 
     const failures = collectActiveFailures(
       g(),
@@ -171,11 +189,11 @@ describe("cause 生产纪律（empire-health 各失败生产点）", () => {
 
     const roomColony = failures.filter(f => f.id.startsWith("failure:colony:W1N1:"));
     expect(roomColony).toHaveLength(1);
-    expect(roomColony[0]!.cause).toBe("population-collapse");
+    expect(must(roomColony[0], "colony 房间级失败节点").cause).toBe("population-collapse");
 
     const development = failures.filter(f => f.domain === "development");
     expect(development).toHaveLength(1);
-    expect(development[0]!.cause).toBe("development-stall");
+    expect(must(development[0], "development 失败节点").cause).toBe("development-stall");
 
     // 维度环 + 补充段各产一个 logistics 节点，同根因同串（靠 room/id 其余段区分）
     const failuresWithDims = collectActiveFailures(
@@ -241,7 +259,7 @@ describe("传播分析的 cause 保真", () => {
 
     const roots = findRootCauses(graph);
     expect(roots.map(r => r.id)).toEqual([root.id]);
-    expect(roots[0]!.cause).toBe("energy-poverty");
+    expect(must(roots[0], "根因节点").cause).toBe("energy-poverty");
   });
 });
 
@@ -253,17 +271,20 @@ describe("empire-health 全链集成（run → RecoveryAction.rootCause）", () 
 
     empireHealthSystem.run(mockRoomStateCtx([mockSnapshot({ roomName: "W1N1", rcl: 3 })], TICK));
 
-    const actions = g().recoveryActions as RecoveryAction[];
-    const rebuild = actions.find(a => a.type === "population_rebuild" && a.room === "W1N1");
+    const actions = must(g().recoveryActions, "recoveryActions");
+    const rebuild = must(
+      actions.find(a => a.type === "population_rebuild" && a.room === "W1N1"),
+      "population_rebuild 动作",
+    );
     expect(rebuild).toBeDefined();
-    expect(rebuild!.rootCause).toBe("population-collapse");
-    expect(recoveryIdempotencyKey(rebuild!)).toBe(
+    expect(rebuild.rootCause).toBe("population-collapse");
+    expect(recoveryIdempotencyKey(rebuild)).toBe(
       "colony:population_rebuild:W1N1:population-collapse",
     );
 
     // 来源失败节点携带同一身份；维度级 colony 节点（无房）已被能力门拦在提交面之外
-    const graph = g().failureGraph;
-    const source = graph.nodes.find((n: FailureNode) => n.id === rebuild!.targetFailureId);
+    const graph = must(g().failureGraph, "failureGraph");
+    const source = graph.nodes.find((n: FailureNode) => n.id === rebuild.targetFailureId);
     expect(source?.cause).toBe("population-collapse");
     expect(
       actions.find(a => a.type === "population_rebuild" && a.room === GLOBAL_ROOM),
@@ -278,9 +299,10 @@ describe("empire-health 全链集成（run → RecoveryAction.rootCause）", () 
     const actions = g().recoveryActions as RecoveryAction[];
     const resume = actions.find(a => a.type === "development_resume");
     expect(resume).toBeDefined();
-    expect(resume!.room).toBe("W1N1");
-    expect(resume!.rootCause).toBe("development-stall");
-    expect(recoveryIdempotencyKey(resume!)).toBe(
+    expect(resume?.room).toBe("W1N1");
+    expect(resume?.rootCause).toBe("development-stall");
+    if (!resume) throw new Error("缺少 development_resume 动作");
+    expect(recoveryIdempotencyKey(resume)).toBe(
       "development:development_resume:W1N1:development-stall",
     );
   });
@@ -290,8 +312,15 @@ describe("empire-health 全链集成（run → RecoveryAction.rootCause）", () 
       colonyState: "recovery",
       controllerProgressChangedAt: TICK - 20_000,
     } as unknown as RoomMemory;
-    g().logisticsHealth = { level: "degraded", message: "hauler shortage", bottleneckRoom: "W1N1" };
-    g().networkHealth = { level: "degraded", message: "demand gap" };
+    g().logisticsHealth = {
+      level: "degraded",
+      message: "hauler shortage",
+      bottleneckRoom: "W1N1",
+    } as unknown as LogisticsHealthResult;
+    g().networkHealth = {
+      level: "degraded",
+      message: "demand gap",
+    } as unknown as NetworkHealthResult;
 
     empireHealthSystem.run(mockRoomStateCtx([mockSnapshot({ roomName: "W1N1", rcl: 3 })], TICK));
 
@@ -299,7 +328,7 @@ describe("empire-health 全链集成（run → RecoveryAction.rootCause）", () 
     const graph = g().failureGraph;
     expect(actions.length).toBeGreaterThan(0);
     for (const action of actions) {
-      const source = graph.nodes.find((n: FailureNode) => n.id === action.targetFailureId);
+      const source = graph?.nodes.find((n: FailureNode) => n.id === action.targetFailureId);
       expect(source).toBeDefined();
       expect(`${action.type}:${action.rootCause}`).toBe(`${action.type}:${source?.cause}`);
     }

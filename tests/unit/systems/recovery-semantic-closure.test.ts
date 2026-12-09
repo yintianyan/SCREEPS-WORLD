@@ -15,9 +15,13 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { recoveryExecutionSystem } from "../../../src/systems/room/recovery-execution-system";
 import { globalCache } from "../../../src/kernel/global-cache";
-import type { RecoveryActionTable } from "../../../src/domain/strategy/recovery-lifecycle";
+import type {
+  RecoveryActionRecord,
+  RecoveryActionTable,
+} from "../../../src/domain/strategy/recovery-lifecycle";
 import type { TacticalAbortSignal } from "../../../src/domain/tactical/types";
 import type { RecoveryAction } from "../../../src/domain/strategy/recovery-priority";
+import type { RoomSnapshot } from "../../../src/kernel/contracts";
 import { GLOBAL_ROOM } from "../../../src/domain/strategy/recovery-priority";
 import {
   mockCapacityStore,
@@ -26,15 +30,51 @@ import {
   resetGlobals,
 } from "../../support/factories";
 
-const g = (): any => globalThis as any;
+/** 测试沙箱全局视图 — 仅建模本文件读写的字段（resetGlobals 已铺底 Game/Memory）。 */
+interface TestGlobal {
+  Memory?: {
+    kernel?: {
+      stats?: { recoveryRejections?: Record<string, { lastReason?: string }> };
+      escalations?: { actionType?: string; room?: string; terminal?: boolean }[];
+      expansionPausedUntil?: number;
+    };
+    rooms?: Record<string, unknown>;
+  };
+  Game: { cpu: { bucket: number }; market?: { credits: number } };
+}
+
+const g = (): TestGlobal => globalThis as unknown as TestGlobal;
+
+/** 本文件读写的 globalCache（heap）字段视图 — tacticalAbort* 尚未进 globalCache 类型，
+ * 在此建模；字段可选以支持 beforeEach 的 delete。 */
+interface CacheShell {
+  recoveryActions?: RecoveryAction[];
+  recoveryActionTable?: RecoveryActionTable;
+  recoveryBeforeStates?: Map<string, unknown>;
+  tacticalAbortSignals?: unknown[];
+  tacticalAbortAckIds?: Map<string, number>;
+  warAbortSignals?: {
+    tick: number;
+    reason: string;
+    targetRoom: string;
+    sponsor: string;
+    spawned: number;
+    outcome: string;
+    operationId?: string;
+  };
+  procurementDemands?: unknown;
+  procurementPublished?: Record<string, { n: number; at: number }>;
+}
+
+const cacheShell = (): CacheShell => globalCache() as unknown as CacheShell;
 
 beforeEach(() => {
   resetGlobals();
-  g().Memory ??= {};
-  g().Memory.kernel = { stats: {} };
-  g().Memory.rooms = {};
+  const mem = (g().Memory ??= {});
+  mem.kernel = { stats: {} };
+  mem.rooms = {};
   g().Game.cpu.bucket = 10000;
-  const cache = globalCache() as any;
+  const cache = cacheShell();
   delete cache.recoveryActions;
   delete cache.tacticalAbortSignals;
   delete cache.tacticalAbortAckIds;
@@ -79,7 +119,7 @@ function tacticalSignal(overrides: Partial<TacticalAbortSignal> = {}): TacticalA
 
 describe("auto_resolve — 已收摊确认（终态 ack）", () => {
   it("auto_resolve 动作直接落 succeeded 终态，不走执行翻译、不重试", () => {
-    const cache = globalCache() as any;
+    const cache = cacheShell();
     cache.recoveryActions = [action({ type: "auto_resolve" })];
 
     recoveryExecutionSystem.run(mockRoomStateCtx([], 1000));
@@ -87,14 +127,14 @@ describe("auto_resolve — 已收摊确认（终态 ack）", () => {
     const table = cache.recoveryActionTable as RecoveryActionTable;
     const record = table.get("colony:auto_resolve:W11N10");
     expect(record).toBeDefined();
-    expect(record!.state).toBe("succeeded");
-    expect(record!.attempts).toBe(1);
+    expect(record?.state).toBe("succeeded");
+    expect(record?.attempts).toBe(1);
   });
 });
 
 describe("manual_intervention — 终态告警", () => {
   it("拒绝理由显式（非 unknown action type），记录落终态且不可重试", () => {
-    const cache = globalCache() as any;
+    const cache = cacheShell();
     cache.recoveryActions = [action({ type: "manual_intervention" })];
 
     recoveryExecutionSystem.run(mockRoomStateCtx([], 1000));
@@ -102,28 +142,29 @@ describe("manual_intervention — 终态告警", () => {
     const table = cache.recoveryActionTable as RecoveryActionTable;
     const record = table.get("colony:manual_intervention:W11N10");
     expect(record).toBeDefined();
-    expect(record!.state).toBe("terminal");
+    expect(record?.state).toBe("terminal");
     // 拒因进入持久留痕（Memory.kernel.stats.recoveryRejections），不是 unknown
-    const rejections = g().Memory.kernel.stats.recoveryRejections;
-    const key = Object.keys(rejections).find(k => k.startsWith("manual_intervention:"));
+    const rejections = g().Memory?.kernel?.stats?.recoveryRejections;
+    const key = Object.keys(rejections ?? {}).find(k => k.startsWith("manual_intervention:"));
     expect(key).toBeDefined();
-    expect(rejections[key!].lastReason).toContain("manual intervention required");
-    expect(rejections[key!].lastReason).not.toContain("unknown action type");
+    if (!key) throw new Error("缺少 manual_intervention 拒因记录");
+    expect(rejections?.[key]?.lastReason).toContain("manual intervention required");
+    expect(rejections?.[key]?.lastReason).not.toContain("unknown action type");
   });
 
   it("终态即升级：escapation 清单进 Memory（用户可读、活过部署），事件环收到 RecoveryEscalation", () => {
-    const cache = globalCache() as any;
+    const cache = cacheShell();
     cache.recoveryActions = [action({ type: "manual_intervention" })];
 
     recoveryExecutionSystem.run(mockRoomStateCtx([], 1000));
 
-    const escalations = g().Memory.kernel.escalations as any[] | undefined;
+    const escalations = g().Memory?.kernel?.escalations;
     expect(escalations).toBeDefined();
-    const entry = escalations!.find(
+    const entry = escalations?.find(
       e => e.actionType === "manual_intervention" && e.room === "W11N10",
     );
     expect(entry).toBeDefined();
-    expect(entry!.terminal).toBe(true);
+    expect(entry?.terminal).toBe(true);
   });
 });
 
@@ -151,7 +192,7 @@ describe("route_fix — 已删除类型", () => {
 });
 
 describe("warAbortSignals — 单槽 peek/ack 纪律（评审修正 1）", () => {
-  function warSignal(): any {
+  function warSignal(): NonNullable<CacheShell["warAbortSignals"]> {
     return {
       tick: 1000,
       reason: "ATTRITION",
@@ -164,7 +205,7 @@ describe("warAbortSignals — 单槽 peek/ack 纪律（评审修正 1）", () =>
   }
 
   it("战争动作被幂等跳过时信号留槽，等 active 记录完成后下个 run 重试", () => {
-    const cache = globalCache() as any;
+    const cache = cacheShell();
     // 预置同键的 active 记录（正在执行）→ shouldSubmitAction 拒绝 → 战争条目
     // 被跳过且不 ack：信号留槽，等 active 记录完成后下个 run 重试。
     // 【阶段 E 翻转】幂等键加入根因身份：war ATTRITION 信号 → rootCause=ATTRITION，
@@ -178,7 +219,8 @@ describe("warAbortSignals — 单槽 peek/ack 纪律（评审修正 1）", () =>
       submittedAt: 990,
       updatedAt: 990,
       correlationId: "corr-active",
-    });
+      // 记录仅含 shouldSubmitAction 判定所需字段（运行时按需读取），类型层面收窄。
+    } as unknown as RecoveryActionRecord);
     // empire 动作用 3 个 cpu_conserve 占位（noOp 即时成功，不占执行管线与提交上限）
     // —— 验证 war-first 排序下军事条目先获得处理机会。
     cache.recoveryActions = [
@@ -192,7 +234,7 @@ describe("warAbortSignals — 单槽 peek/ack 纪律（评审修正 1）", () =>
 
     // 幂等跳过 → 不 ack，信号留槽。
     expect(cache.warAbortSignals).toBeDefined();
-    expect(cache.warAbortSignals.tick).toBe(1000);
+    expect(cache.warAbortSignals?.tick).toBe(1000);
     // 预置的 active 记录保持 executing；3 个 cpu_conserve 为显式空操作 →
     // 即时落 succeeded 终态（不进执行管线，也不计入活跃恢复数）。
     const table = cache.recoveryActionTable as RecoveryActionTable;
@@ -218,16 +260,17 @@ describe("warAbortSignals — 单槽 peek/ack 纪律（评审修正 1）", () =>
   });
 
   it("active 记录转入 succeeded 后，信号在下个 run 最终清槽（不永久占槽）", () => {
-    const cache = globalCache() as any;
+    const cache = cacheShell();
     // run 1：预置同键 active 记录 → 幂等跳过 → 信号留槽。
     // （记录只含 shouldSubmitAction 判定所需字段，测试关注状态机分流而非全量字段。）
-    const table = new Map<string, unknown>();
+    const table = new Map<string, RecoveryActionRecord>();
     const record = {
       state: "executing",
       attempts: 1,
       maxAttempts: 2,
       updatedAt: 1990, // 靠近 run tick：避免被 cleanupRecoveryTable 的 retention 清掉
-    };
+      // 记录只含 shouldSubmitAction 判定所需字段，测试关注状态机分流而非全量字段。
+    } as unknown as RecoveryActionRecord;
     // 【阶段 E 翻转】键含根因段（war ATTRITION 信号 → rootCause=ATTRITION）。
     table.set("colony:population_rebuild:W11N10:ATTRITION", record);
     cache.recoveryActionTable = table;
@@ -238,29 +281,26 @@ describe("warAbortSignals — 单槽 peek/ack 纪律（评审修正 1）", () =>
 
     // run 2：验证系统把记录转成 succeeded（模拟 verifyPendingActions 的终态迁移）。
     // 注意写回 cache.recoveryActionTable —— run 1 的 cleanupRecoveryTable 返回了新 Map。
-    (cache.recoveryActionTable as Map<string, unknown>).set(
-      "colony:population_rebuild:W11N10:ATTRITION",
-      {
-        ...record,
-        state: "succeeded",
-        updatedAt: 2005,
-      },
-    );
+    cache.recoveryActionTable?.set("colony:population_rebuild:W11N10:ATTRITION", {
+      ...record,
+      state: "succeeded",
+      updatedAt: 2005,
+    } as unknown as RecoveryActionRecord);
     recoveryExecutionSystem.run(mockRoomStateCtx([], 2010));
     // 终态记录 → ack，信号清槽：不永久占用单槽。
     expect(cache.warAbortSignals).toBeUndefined();
   });
 
   it("已有记录是终态（succeeded）→ 信号当 run 即 ack 清槽", () => {
-    const cache = globalCache() as any;
-    const table = new Map<string, unknown>();
+    const cache = cacheShell();
+    const table = new Map<string, RecoveryActionRecord>();
     // 【阶段 E 翻转】键含根因段（war ATTRITION 信号 → rootCause=ATTRITION）。
     table.set("colony:population_rebuild:W11N10:ATTRITION", {
       state: "succeeded",
       attempts: 1,
       maxAttempts: 2,
       updatedAt: 2990, // 靠近 run tick：避免被 retention 清掉
-    });
+    } as unknown as RecoveryActionRecord);
     cache.recoveryActionTable = table;
     cache.warAbortSignals = { ...warSignal(), tick: 3000 };
 
@@ -271,7 +311,7 @@ describe("warAbortSignals — 单槽 peek/ack 纪律（评审修正 1）", () =>
 });
 describe("tactical 止损信号 — 有界队列 + ack", () => {
   it("连续多 run 被提交上限截断 → tactical 信号军事优先，首个 run 即处理不被饿死", () => {
-    const cache = globalCache() as any;
+    const cache = cacheShell();
     cache.tacticalAbortSignals = [tacticalSignal({ reason: "OBJECTIVE_UNACHIEVABLE" })];
     // 每个 run 都有 3 个必然提交成功的 empire 动作（cpu_conserve 为 noOp 即时成功）。
     cache.recoveryActions = [
@@ -283,49 +323,49 @@ describe("tactical 止损信号 — 有界队列 + ack", () => {
     recoveryExecutionSystem.run(mockRoomStateCtx([], 1000));
 
     // tactical 排 empire 之前 → 首 run 即 ack（auto_resolve 终态），不等到 TTL 丢弃。
-    expect((cache.tacticalAbortAckIds as Map<string, number>).has("tac-abort:sq1:1000")).toBe(true);
+    expect(cache.tacticalAbortAckIds?.has("tac-abort:sq1:1000")).toBe(true);
     const table = cache.recoveryActionTable as RecoveryActionTable;
     // 【阶段 E 翻转】桥接映射 OBJECTIVE_UNACHIEVABLE → NO_TARGET，rootCause=NO_TARGET 进键。
     expect(table.get("colony:auto_resolve:W11N10:NO_TARGET")).toBeDefined();
 
     // 第二个 run：empire 动作依旧满额，ack 幂等挡住重复处理，队列被清理。
     recoveryExecutionSystem.run(mockRoomStateCtx([], 1010));
-    expect((cache.tacticalAbortSignals as unknown[]).length).toBe(0);
+    expect(cache.tacticalAbortSignals?.length).toBe(0);
   });
 
   it("预算充足：NO_TARGET 信号 → auto_resolve 终态 ack（队列清空、ack 账本留痕）", () => {
-    const cache = globalCache() as any;
+    const cache = cacheShell();
     cache.tacticalAbortSignals = [tacticalSignal({ reason: "OBJECTIVE_UNACHIEVABLE" })];
 
     recoveryExecutionSystem.run(mockRoomStateCtx([], 1000));
     // ack 后的信号在本拍仍留在队列（ack 账本是闸门），下一个 run 被清理。
     recoveryExecutionSystem.run(mockRoomStateCtx([], 1010));
 
-    expect((cache.tacticalAbortSignals as unknown[]).length).toBe(0);
-    expect((cache.tacticalAbortAckIds as Map<string, number>).has("tac-abort:sq1:1000")).toBe(true);
+    expect(cache.tacticalAbortSignals?.length).toBe(0);
+    expect(cache.tacticalAbortAckIds?.has("tac-abort:sq1:1000")).toBe(true);
     const table = cache.recoveryActionTable as RecoveryActionTable;
     // 显式 sponsorRoom 进入动作房间维度 —— 不再从 operationId 猜房名
     // 【阶段 E 翻转】键含根因段（OBJECTIVE_UNACHIEVABLE → NO_TARGET）。
     const record = table.get("colony:auto_resolve:W11N10:NO_TARGET");
     expect(record).toBeDefined();
-    expect(record!.state).toBe("succeeded");
+    expect(record?.state).toBe("succeeded");
     // 第二个 run 的信号被 ack 幂等挡住 — 不重复落表/重复计数
     expect(table.size).toBe(1);
   });
 
   it("预算不足：信号不被消费（留队），下个 run 重试", () => {
-    const cache = globalCache() as any;
+    const cache = cacheShell();
     cache.tacticalAbortSignals = [tacticalSignal()];
     g().Game.cpu.bucket = 500; // < 1000 → Recovery Budget 拒绝
 
     recoveryExecutionSystem.run(mockRoomStateCtx([], 1000));
 
-    expect((cache.tacticalAbortSignals as unknown[]).length).toBe(1);
+    expect(cache.tacticalAbortSignals?.length).toBe(1);
     expect(cache.tacticalAbortAckIds).toBeUndefined();
   });
 
   it("提交终态失败：ack 防坏信号占队；同 run 重复消费被 ack 幂等挡住", () => {
-    const cache = globalCache() as any;
+    const cache = cacheShell();
     // CASUALTY_EXCEEDED → population_rebuild，房间无 Memory.rooms 行 → 提交被拒
     cache.tacticalAbortSignals = [tacticalSignal()];
 
@@ -339,20 +379,18 @@ describe("tactical 止损信号 — 有界队列 + ack", () => {
     expect(record).toBeDefined();
     expect(keys.some(k => k.includes("W12N10"))).toBe(false);
     // 提交失败但已到终态（attempts 烧穿或不可重试）→ ack
-    if (record!.state !== "retryable") {
-      expect((cache.tacticalAbortAckIds as Map<string, number>).has("tac-abort:sq1:1000")).toBe(
-        true,
-      );
+    if (record?.state !== "retryable") {
+      expect(cache.tacticalAbortAckIds?.has("tac-abort:sq1:1000")).toBe(true);
     }
   });
 
   it("过期信号（超 TTL）→ 直接 ack 丢弃，不转换动作", () => {
-    const cache = globalCache() as any;
+    const cache = cacheShell();
     cache.tacticalAbortSignals = [tacticalSignal({ tick: 500, signalId: "tac-abort:old:500" })];
 
     recoveryExecutionSystem.run(mockRoomStateCtx([], 1500));
 
-    expect((cache.tacticalAbortSignals as unknown[]).length).toBe(0);
+    expect(cache.tacticalAbortSignals?.length).toBe(0);
     expect((cache.tacticalAbortAckIds as Map<string, number>).has("tac-abort:old:500")).toBe(true);
     expect((cache.recoveryActionTable as RecoveryActionTable).size).toBe(0);
   });
@@ -396,10 +434,10 @@ describe("显式空操作（noOp）— 提交即落成功终态，不进执行/�
    * 即时落 succeeded，伪 ref 根本不进管线。
    */
   const rejectionKeys = (): string[] =>
-    Object.keys(g().Memory.kernel.stats.recoveryRejections ?? {});
+    Object.keys(g().Memory?.kernel?.stats?.recoveryRejections ?? {});
 
   it("terminal_trade GLOBAL_ROOM：记录直接 succeeded（verificationResult=success）、无 Before-State、不发布采购、无失败链", () => {
-    const cache = globalCache() as any;
+    const cache = cacheShell();
     cache.recoveryActions = [
       action({ type: "terminal_trade", domain: "mineral", room: GLOBAL_ROOM }),
     ];
@@ -409,29 +447,25 @@ describe("显式空操作（noOp）— 提交即落成功终态，不进执行/�
     const table = cache.recoveryActionTable as RecoveryActionTable;
     const record = table.get(`mineral:terminal_trade:${GLOBAL_ROOM}`);
     expect(record).toBeDefined();
-    expect(record!.state).toBe("succeeded");
-    expect(record!.verificationResult).toBe("success");
-    expect(record!.executionRef).toBe("procurement:no-room");
+    expect(record?.state).toBe("succeeded");
+    expect(record?.verificationResult).toBe("success");
+    expect(record?.executionRef).toBe("procurement:no-room");
     // 无验证管线消费 ⇒ 不存 Before-State 快照
-    expect(
-      (cache.recoveryBeforeStates as Map<string, unknown>).has(
-        `mineral:terminal_trade:${GLOBAL_ROOM}`,
-      ),
-    ).toBe(false);
+    expect(cache.recoveryBeforeStates?.has(`mineral:terminal_trade:${GLOBAL_ROOM}`)).toBe(false);
     // 空操作不发布任何采购需求
     expect(cache.procurementDemands).toBeUndefined();
     expect(cache.procurementPublished).toBeUndefined();
     // 无 markFailed 路径被触发：无 terminal_trade 拒因、无 escalation 立案
     expect(rejectionKeys().some(k => k.startsWith("terminal_trade:"))).toBe(false);
-    expect(g().Memory.kernel.escalations).toBeUndefined();
+    expect(g().Memory?.kernel?.escalations).toBeUndefined();
   });
 
   it("terminal_trade 无缺口（storage ≥ 危机买入地板）：同语义，立即 succeeded 不发布需求", () => {
-    const cache = globalCache() as any;
+    const cache = cacheShell();
     // capacity 100000 → crisisBuyFloor = 10000；storage 20000 ≥ floor ⇒ 无缺口
     const snap = mockSnapshot({
       roomName: "W11N10",
-      storage: { store: mockCapacityStore(20000, 100000) } as any,
+      storage: { store: mockCapacityStore(20000, 100000) } as unknown as RoomSnapshot["storage"],
     });
     cache.recoveryActions = [action({ type: "terminal_trade", domain: "energy", room: "W11N10" })];
 
@@ -440,23 +474,21 @@ describe("显式空操作（noOp）— 提交即落成功终态，不进执行/�
     const table = cache.recoveryActionTable as RecoveryActionTable;
     const record = table.get("energy:terminal_trade:W11N10");
     expect(record).toBeDefined();
-    expect(record!.state).toBe("succeeded");
-    expect(record!.verificationResult).toBe("success");
-    expect(record!.executionRef).toBe("procurement:no-deficit");
-    expect(
-      (cache.recoveryBeforeStates as Map<string, unknown>).has("energy:terminal_trade:W11N10"),
-    ).toBe(false);
+    expect(record?.state).toBe("succeeded");
+    expect(record?.verificationResult).toBe("success");
+    expect(record?.executionRef).toBe("procurement:no-deficit");
+    expect(cache.recoveryBeforeStates?.has("energy:terminal_trade:W11N10")).toBe(false);
     expect(cache.procurementDemands).toBeUndefined();
     expect(rejectionKeys().some(k => k.startsWith("terminal_trade:"))).toBe(false);
   });
 
   it("回归：真有缺口时仍走 submitted→executing→verify 原管线（存 Before-State、发布需求、验证可失败）", () => {
-    const cache = globalCache() as any;
+    const cache = cacheShell();
     g().Game.market = { credits: 1_000_000 };
     // storage 0 < floor 10000 ⇒ 缺口成立，且 credits 可负担
     const snap = mockSnapshot({
       roomName: "W11N10",
-      storage: { store: mockCapacityStore(0, 100000) } as any,
+      storage: { store: mockCapacityStore(0, 100000) } as unknown as RoomSnapshot["storage"],
     });
     cache.recoveryActions = [action({ type: "terminal_trade", domain: "energy", room: "W11N10" })];
 
@@ -466,21 +498,21 @@ describe("显式空操作（noOp）— 提交即落成功终态，不进执行/�
     const key = "energy:terminal_trade:W11N10";
     const record = table.get(key);
     expect(record).toBeDefined();
-    expect(record!.state).toBe("executing"); // 原管线：不即时落终态
-    expect(record!.executionRef).toBe("procurement:W11N10");
-    expect((cache.recoveryBeforeStates as Map<string, unknown>).has(key)).toBe(true);
+    expect(record?.state).toBe("executing"); // 原管线：不即时落终态
+    expect(record?.executionRef).toBe("procurement:W11N10");
+    expect((cache.recoveryBeforeStates as Map<string, unknown> | undefined)?.has(key)).toBe(true);
     expect(cache.procurementPublished?.W11N10?.n).toBe(1);
 
     // 验证管线照常接管：300t 后 World State 无改善 → 可重试失败（非空操作即时成功）。
     // cleanupRecoveryTable 每 run 返回新 Map —— 断言前必须重新取表引用。
     recoveryExecutionSystem.run(mockRoomStateCtx([snap], 1300));
     const tableAfterVerify = cache.recoveryActionTable as RecoveryActionTable;
-    expect(tableAfterVerify.get(key)!.state).toBe("retryable");
-    expect(tableAfterVerify.get(key)!.failureReason).toContain("verification");
+    expect(tableAfterVerify.get(key)?.state).toBe("retryable");
+    expect(tableAfterVerify.get(key)?.failureReason).toContain("verification");
   });
 
   it("线上对齐：GLOBAL_ROOM terminal_trade 反复重写不再烧穿出 terminal 态与 escalation 立案", () => {
-    const cache = globalCache() as any;
+    const cache = cacheShell();
     cache.recoveryActions = [
       action({ type: "terminal_trade", domain: "mineral", room: GLOBAL_ROOM }),
     ];
@@ -498,15 +530,17 @@ describe("显式空操作（noOp）— 提交即落成功终态，不进执行/�
         expect(record.verificationResult).toBe("success");
       }
     }
-    const escalations = g().Memory.kernel.escalations as any[] | undefined;
+    const escalations = g().Memory?.kernel?.escalations;
     expect(escalations?.find(e => e.actionType === "terminal_trade")).toBeUndefined();
     expect(rejectionKeys().some(k => k.startsWith("terminal_trade:"))).toBe(false);
   });
 
   it("noOp 即时成功同样 ack 军事信号（war POSTURE → expansion_pause 已在暂停中）", () => {
     // 军事信号映射不出 terminal_trade，ack 纪律借同走 noOp 分支的 expansion_pause 验证。
-    const cache = globalCache() as any;
-    g().Memory.kernel.expansionPausedUntil = 2000; // tick=1000 时已在暂停中 → noOp 分支
+    const cache = cacheShell();
+    const kernel = g().Memory?.kernel;
+    if (!kernel) throw new Error("缺少 Memory.kernel");
+    kernel.expansionPausedUntil = 2000; // tick=1000 时已在暂停中 → noOp 分支
     cache.warAbortSignals = {
       tick: 1000,
       reason: "POSTURE",
@@ -524,8 +558,8 @@ describe("显式空操作（noOp）— 提交即落成功终态，不进执行/�
     const table = cache.recoveryActionTable as RecoveryActionTable;
     const record = table.get("expansion:expansion_pause:W11N10:POSTURE");
     expect(record).toBeDefined();
-    expect(record!.state).toBe("succeeded");
-    expect(record!.verificationResult).toBe("success");
-    expect(record!.executionRef).toBe("expansion-pause");
+    expect(record?.state).toBe("succeeded");
+    expect(record?.verificationResult).toBe("success");
+    expect(record?.executionRef).toBe("expansion-pause");
   });
 });

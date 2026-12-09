@@ -24,6 +24,7 @@ vi.mock("../../../src/domain/military/war-planning", async importOriginal => {
 });
 
 import { planMilitaryOperation } from "../../../src/domain/military/war-planning";
+import type { WarPlanningInput } from "../../../src/domain/military/war-planning";
 import { warPlanningSystem } from "../../../src/systems/military/war-planning-system";
 import { intelligenceSystem, __resetIntelStateForTests } from "../../../src/systems/intelligence";
 import { globalCache } from "../../../src/kernel/global-cache";
@@ -40,7 +41,20 @@ const TICK = 1000;
 /** 自有房：被威胁，也是威胁源玩家的观测地。 */
 const HOST = "W7N4";
 
-const G = () => globalThis as any;
+/** 测试沙箱全局视图 — 仅建模本文件读写的字段（resetGlobals 已铺底）。 */
+interface TestGlobal {
+  Game: {
+    time: number;
+    rooms: Record<string, { controller?: { my: boolean; owner?: { username: string } } }>;
+    creeps: Record<string, unknown>;
+  };
+  Memory: {
+    rooms: Record<string, { spawnQueue: unknown[]; buildQueue: unknown[] }>;
+    kernel: { strategy?: Record<string, unknown> };
+  };
+}
+
+const G = (): TestGlobal => globalThis as unknown as TestGlobal;
 
 /** 最高威胁房夹具——planMilitaryOperation 在授权判定前只读 level/intent/multiConfidence。 */
 function threat(): ThreatAssessment {
@@ -108,10 +122,11 @@ function seedNeutralMemory(owner: string): void {
 }
 
 /** 跑一次 war-planning 并捕获传入 planMilitaryOperation 的 WarPlanningInput。 */
-function captureInput(owner = "Enemy", tick = TICK): any {
+function captureInput(owner = "Enemy", tick = TICK): WarPlanningInput {
   warPlanningSystem.run(mockRoomStateCtx([hostUnderThreat(owner)], tick));
   const input = vi.mocked(planMilitaryOperation).mock.calls.at(-1)?.[0];
   expect(input).toBeDefined();
+  if (!input) throw new Error("planMilitaryOperation 未被捕获到 WarPlanningInput");
   return input;
 }
 
@@ -122,13 +137,13 @@ describe("威胁源玩家情报的保守过滤（BIZ-7）", () => {
     const input = captureInput("Enemy");
 
     expect(input.playerIntel).toBeDefined();
-    expect(input.playerIntel.username).toBe("Enemy");
+    expect(input.playerIntel?.username).toBe("Enemy");
     // lastUpdated 回填 Entry 时间轴（非"刚刚"），消费方可据此算真实年龄。
-    expect(input.playerIntel.lastUpdated).toBe(TICK);
-    expect(input.playerIntel.lastActiveRoom).toBe(HOST);
+    expect(input.playerIntel?.lastUpdated).toBe(TICK);
+    expect(input.playerIntel?.lastActiveRoom).toBe(HOST);
     // 敌对信号（lastHostileAt=TICK）经聚合管线 → 非 UNKNOWN 的置信度。
-    expect(input.playerIntel.aggregatedConfidence).not.toBe("UNKNOWN");
-    expect(input.playerIntel.evidence.length).toBeGreaterThan(0);
+    expect(input.playerIntel?.aggregatedConfidence).not.toBe("UNKNOWN");
+    expect(input.playerIntel?.evidence.length).toBeGreaterThan(0);
   });
 
   it("档案记录级过期（>10000t 无观测）→ undefined 保守，不把旧档案当活跃威胁源", () => {

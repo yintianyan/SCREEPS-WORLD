@@ -35,6 +35,19 @@ import { isJsError } from "../../support/errors";
 const HOME = "W0N1";
 const TARGET = "W1N1";
 
+/** 引擎 world 调试 API（screeps-server 未导出类型，运行时由 private-server 提供）。 */
+interface WorldDebugApi {
+  addBot(opts: {
+    username: string;
+    room: string;
+    x: number;
+    y: number;
+    cpu: number;
+    cpuAvailable: number;
+    modules: Record<string, string>;
+  }): Promise<unknown>;
+}
+
 /** 敌方塔防 AI（mockup bot 代码，CJS 形态）：塔射击射程内最近敌对 creep。 */
 const ENEMY_TOWER_AI = `
 module.exports.loop = function() {
@@ -121,7 +134,7 @@ describe("E2E-023 止损链实测 — 超限收摊/黑名单冷却/满编才推�
     });
 
     // 敌方 bot：塔防 AI（真实战损源）。addBot 预置 controller 归属 + 敌方 spawn。
-    await (runner.server.server.world as any).addBot({
+    await (runner.server.server.world as unknown as WorldDebugApi).addBot({
       username: "Enemy",
       room: TARGET,
       x: 30,
@@ -247,7 +260,11 @@ describe("E2E-023 止损链实测 — 超限收摊/黑名单冷却/满编才推�
       // （实测：demobilize 日志证明 t4401 前就有计划并收摊，而探针 `firstPlan=never`，
       // 于是"链没跑完"被误判成"从未立项"）。立项时刻与战损基数只能逐 tick 取。
       for (const snap of snaps) {
-        const wp = (snap.rawMemory as Record<string, any> | undefined)?.kernel?.warPlan;
+        const wp = (
+          snap.rawMemory as
+            | { kernel?: { warPlan?: { targetRoom?: string; spawned?: number; phase?: string } } }
+            | undefined
+        )?.kernel?.warPlan;
         if (wp?.targetRoom === TARGET) {
           planTicks.push({
             tick: snap.tick,
@@ -261,12 +278,15 @@ describe("E2E-023 止损链实测 — 超限收摊/黑名单冷却/满编才推�
         if (sample) probes.push(sample);
         if (/demobilize|war:|posture |WarOutcome/.test(l)) warLogs.push(l.slice(0, 400));
       }
-      const last = snaps.at(-1)!;
+      const last = snaps.at(-1);
+      if (!last) throw new Error("runTicks 未返回快照样本");
       const mem = await runner.bot.getMemory();
       postureTimeline.push(`t${last.tick}:${mem?.kernel?.strategy?.posture ?? "?"}`);
 
       // 立项时刻一旦被观测到就把终点改成「立项 + 跑道」；未立项则最多等到保险丝。
-      if (firstPlanTick === undefined && planTicks.length) firstPlanTick = planTicks[0]!.tick;
+      if (firstPlanTick === undefined && planTicks.length) {
+        firstPlanTick = planTicks[0]?.tick;
+      }
       const deadline =
         firstPlanTick === undefined ? PLAN_DEADLINE : firstPlanTick + RUNWAY_AFTER_PLAN;
       if (last.tick >= deadline) break;
@@ -279,12 +299,13 @@ describe("E2E-023 止损链实测 — 超限收摊/黑名单冷却/满编才推�
       .map(l => l.match(/\[t(\d+)\]\[\w+\]\[war-planner\] war: demobilize (\S+)/))
       .filter((m): m is RegExpMatchArray => !!m && m[2] === TARGET)
       .map(m => Number(m[1]));
+    const firstProbeTarget = probes.find(s => s.targetRoom === TARGET);
     const firstPlan = planTicks.length
-      ? { tick: planTicks[0]!.tick, via: "tick" as const }
-      : probes.find(s => s.targetRoom === TARGET)
-        ? { tick: probes.find(s => s.targetRoom === TARGET)!.tick, via: "probe" as const }
+      ? { tick: planTicks[0]?.tick ?? 0, via: "tick" as const }
+      : firstProbeTarget
+        ? { tick: firstProbeTarget.tick, via: "probe" as const }
         : demobTicksFromLogs.length
-          ? { tick: demobTicksFromLogs[0]!, via: "log" as const }
+          ? { tick: demobTicksFromLogs[0] ?? 0, via: "log" as const }
           : undefined;
     const maxSpawned = planTicks.length
       ? Math.max(...planTicks.map(s => s.spawned))

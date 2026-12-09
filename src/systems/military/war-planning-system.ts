@@ -212,15 +212,15 @@ function buildWarPlanningInput(
   const targetCandidates = buildTargetCandidates(tick, funnel);
 
   // 玩家情报（从 threatAssessments 中最高威胁房的 intelEvidence 推导）
-  const maxThreat =
-    threatAssessments.length > 0
-      ? threatAssessments.reduce((max, t) => {
-          const rank: Record<string, number> = { NONE: 0, LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
-          const r = rank[t.assessment.level] ?? 0;
-          const mr = rank[max.assessment.level] ?? 0;
-          return r > mr ? t : max;
-        }, threatAssessments[0]!)
-      : undefined;
+  const firstAssessment = threatAssessments[0];
+  const maxThreat = firstAssessment
+    ? threatAssessments.reduce((max, t) => {
+        const rank: Record<string, number> = { NONE: 0, LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
+        const r = rank[t.assessment.level] ?? 0;
+        const mr = rank[max.assessment.level] ?? 0;
+        return r > mr ? t : max;
+      }, firstAssessment)
+    : undefined;
 
   // BIZ-7：威胁源玩家情报接线（原 `= undefined` 占位）。
   // 从最高威胁房的可见敌对 creep 解析玩家 owner，经 intelligence 的玩家域记录
@@ -337,7 +337,8 @@ function buildTargetCandidates(tick: number, funnel: WarFunnelCounters): TargetC
     const ops = Memory.rooms[rn]?.remoteOps;
     if (ops) {
       for (const target of Object.keys(ops)) {
-        if (ops[target] && ops[target]!.state !== "abandoned") occupied.add(target);
+        const remoteOp = ops[target];
+        if (remoteOp && remoteOp.state !== "abandoned") occupied.add(target);
       }
     }
   }
@@ -574,21 +575,23 @@ function writeCompatibleWarPlan(plan: WarPlan, tick: number, sponsor: string): v
   const switching = existing !== undefined && existing.targetRoom !== targetRoom;
   if (switching) demobilize(tick, REASON_TARGET_SWITCH);
   // switching 后 warPlan 已被 demobilize 删除，此处必须用切换前的结论，不能再读 existing。
+  // keep 为真 ⟺ existing 存在，keptPlan 仅为让收窄过类型检查，运行时同值。
   const keep = !switching && existing !== undefined;
+  const keptPlan = keep ? existing : undefined;
 
   Memory.kernel.warPlan = {
     targetRoom,
     sponsor,
     squadSize: Math.max(1, squadSize),
-    since: keep ? existing!.since : tick,
+    since: keptPlan ? keptPlan.since : tick,
     // 恒 0，且这是正确值不是丢失：只产防御型目标（受威胁的自有房/远矿房），
     // deriveTarget 的合成候选 towers=undefined。towersSeen 的用途是「进去时要拆掉几座
     // 塔」（核弹门槛 + 战后核验基线），对自家/远矿房本就无从谈起 —— 核弹门在防御型
     // 计划上不发射是期望行为，真正的进攻型计划由 war-planner 的选目标路径给出塔数。
     towersSeen: freshTowers,
-    phase: keep && existing!.phase ? existing!.phase : "build",
-    spawned: keep ? (existing!.spawned ?? 0) : 0,
-    spawnedKeys: keep ? existing!.spawnedKeys : undefined,
+    phase: keptPlan?.phase ? keptPlan.phase : "build",
+    spawned: keptPlan ? (keptPlan.spawned ?? 0) : 0,
+    spawnedKeys: keptPlan?.spawnedKeys,
   };
 
   // 运行时扩展字段（无 schema 变更）

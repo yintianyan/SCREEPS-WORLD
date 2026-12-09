@@ -19,10 +19,27 @@ import type { SupplyNode } from "../../../src/domain/operation/supply-node";
 import type { DemandNode } from "../../../src/domain/operation/demand-node";
 import { recordLogisticsRejection } from "../../../src/kernel/memory";
 import { resetGlobals } from "../../support/factories";
+import { must } from "../../support/assertions";
 
 const TICK = 1000;
 /** 非能量基础矿物（领域 ResourceType 联合内的任意非能量成员）。 */
 const MINERAL = "U" as const;
+
+/** 本文件注入的全局最小结构视图（Memory.kernel.stats），替代 `(globalThis as any)`。 */
+interface TestGlobal {
+  Memory: {
+    kernel: {
+      stats?: {
+        logisticsRejections?: Record<string, { count: number; lastAt: number; lastReason: string }>;
+      };
+    };
+  };
+}
+
+/** 测试全局访问器 — 以最小结构类型读 Memory.kernel，不再绕过类型检查。 */
+function testGlobal(): TestGlobal {
+  return globalThis as unknown as TestGlobal;
+}
 
 function supplyNode(
   room: string,
@@ -68,7 +85,14 @@ function input(overrides: Partial<PlannerInput>): PlannerInput {
     contracts: [],
     deficits: [],
     surpluses: [],
-    capacity: { rooms: [], totalHaulerGap: 0, totalCarrierGap: 0 } as any,
+    capacity: {
+      rooms: [],
+      totalRequiredHaulers: 0,
+      totalRequiredCarriers: 0,
+      totalHaulerGap: 0,
+      totalCarrierGap: 0,
+      empireUtilization: 0,
+    },
     routeCache: new RouteCache(),
     threats: new Map(),
     tick: TICK,
@@ -110,9 +134,9 @@ describe("planLogistics — 能力闸集成", () => {
     );
 
     expect(plan.requests).toHaveLength(1);
-    expect(plan.requests[0]!.resource).toBe("energy");
+    expect(must(plan.requests[0], "能量合同请求").resource).toBe("energy");
     // min(合同周期量 1000, demandLeft 1000, supplyLeft 5000)。
-    expect(plan.requests[0]!.amount).toBe(1000);
+    expect(must(plan.requests[0], "能量合同请求").amount).toBe(1000);
     expect(plan.unsupported).toHaveLength(0);
   });
 
@@ -135,20 +159,27 @@ describe("planLogistics — 能力闸集成", () => {
     expect(plan.requests.filter(r => r.resource === MINERAL)).toHaveLength(0);
     const energyReqs = plan.requests.filter(r => r.resource === "energy");
     expect(energyReqs).toHaveLength(1);
-    expect(energyReqs[0]!.amount).toBe(1000);
+    expect(must(energyReqs[0], "energy 合同请求").amount).toBe(1000);
 
     // unsupported 含矿物合同 + 矿物 deficit 两条拒绝（ad-hoc 闸对同资源缺口独立落账），
     // 无任何 energy 条目 —— energy 路径完全不受影响。
-    const mineralEntries = plan.unsupported!.filter(u => u.resource === MINERAL);
+    const unsupported = must(plan.unsupported, "unsupported 列表");
+    const mineralEntries = unsupported.filter(u => u.resource === MINERAL);
     expect(mineralEntries).toHaveLength(2);
-    const contractEntry = mineralEntries.find(u => u.origin === mineralContract.id)!;
-    const adhocEntry = mineralEntries.find(u => u.origin === "deficit-adhoc")!;
+    const contractEntry = must(
+      mineralEntries.find(u => u.origin === mineralContract.id),
+      "矿物合同拒绝条目",
+    );
+    const adhocEntry = must(
+      mineralEntries.find(u => u.origin === "deficit-adhoc"),
+      "ad-hoc 拒绝条目",
+    );
     expect(contractEntry).toBeDefined();
     expect(contractEntry.amount).toBe(1000);
     expect(contractEntry.reason).toContain(MINERAL);
     expect(adhocEntry).toBeDefined();
     expect(adhocEntry.amount).toBe(1000);
-    expect(plan.unsupported!.every(u => u.resource === MINERAL)).toBe(true);
+    expect(unsupported.every(u => u.resource === MINERAL)).toBe(true);
   });
 
   it("矿物 deficit 的 ad-hoc 请求被拒：无请求、origin=deficit-adhoc、amount=remaining", () => {
@@ -161,8 +192,9 @@ describe("planLogistics — 能力闸集成", () => {
 
     expect(plan.requests.filter(r => r.resource === MINERAL)).toHaveLength(0);
     expect(plan.requests).toHaveLength(0);
-    expect(plan.unsupported).toHaveLength(1);
-    const rejected = plan.unsupported![0]!;
+    const unsupported = must(plan.unsupported, "unsupported 列表");
+    expect(unsupported).toHaveLength(1);
+    const rejected = must(unsupported[0], "拒绝条目");
     expect(rejected.resource).toBe(MINERAL);
     expect(rejected.origin).toBe("deficit-adhoc");
     expect(rejected.amount).toBe(500);
@@ -177,15 +209,15 @@ describe("recordLogisticsRejection — kernel 持久计数", () => {
     resetGlobals();
   });
 
-  const stats = () => (globalThis as any).Memory.kernel.stats;
+  const stats = () => testGlobal().Memory.kernel.stats;
 
   it("同资源两次拒绝：count 累计、lastAt/lastReason 取最新一次", () => {
-    (globalThis as any).Memory.kernel = { stats: {} };
+    testGlobal().Memory.kernel = { stats: {} };
 
     recordLogisticsRejection(MINERAL, "first reason", 100);
     recordLogisticsRejection(MINERAL, "second reason", 250);
 
-    expect(stats().logisticsRejections[MINERAL]).toEqual({
+    expect(stats()?.logisticsRejections?.[MINERAL]).toEqual({
       count: 2,
       lastAt: 250,
       lastReason: "second reason",
@@ -193,17 +225,17 @@ describe("recordLogisticsRejection — kernel 持久计数", () => {
   });
 
   it("不同资源各自独立计数（key = resource）", () => {
-    (globalThis as any).Memory.kernel = { stats: {} };
+    testGlobal().Memory.kernel = { stats: {} };
 
     recordLogisticsRejection(MINERAL, "u reason", 100);
     recordLogisticsRejection("Z" as ResourceConstant, "z reason", 200);
 
-    expect(stats().logisticsRejections[MINERAL]).toEqual({
+    expect(stats()?.logisticsRejections?.[MINERAL]).toEqual({
       count: 1,
       lastAt: 100,
       lastReason: "u reason",
     });
-    expect(stats().logisticsRejections.Z).toEqual({
+    expect(stats()?.logisticsRejections?.Z).toEqual({
       count: 1,
       lastAt: 200,
       lastReason: "z reason",
@@ -211,16 +243,19 @@ describe("recordLogisticsRejection — kernel 持久计数", () => {
   });
 
   it("reason 超 120 字符被截断（防 Memory 长串）", () => {
-    (globalThis as any).Memory.kernel = { stats: {} };
+    testGlobal().Memory.kernel = { stats: {} };
 
     const longReason = "x".repeat(300);
     recordLogisticsRejection(MINERAL, longReason, 100);
 
-    expect(stats().logisticsRejections[MINERAL].lastReason).toHaveLength(120);
+    expect(
+      must(must(stats(), "Memory.kernel.stats").logisticsRejections?.[MINERAL], "U 拒绝条目")
+        .lastReason,
+    ).toHaveLength(120);
   });
 
   it("stats 不存在时不抛错、不创建表（前置守卫与 recoveryRejections 同族）", () => {
-    (globalThis as any).Memory.kernel = {};
+    testGlobal().Memory.kernel = {};
 
     expect(() => recordLogisticsRejection(MINERAL, "reason", 100)).not.toThrow();
     expect(stats()).toBeUndefined();

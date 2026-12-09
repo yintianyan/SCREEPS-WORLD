@@ -41,6 +41,7 @@ import {
   sweepExpired,
   sumReservationsByRoom,
   type ReservationTable,
+  type Reservation,
 } from "../../domain/operation/reservation";
 import { capSupplyToCarrier } from "../../domain/operation/supply-sizing";
 import {
@@ -146,7 +147,8 @@ function loadReservations(): ReservationTable {
   const entries = stored as Record<string, unknown>;
   for (const [id, val] of Object.entries(entries)) {
     if (val && typeof val === "object") {
-      table.set(id, val as any);
+      // Memory 反序列化丢失类型信息，形状由写入侧 saveReservations 保证。
+      table.set(id, val as unknown as Reservation);
     }
   }
   return table;
@@ -517,7 +519,7 @@ export const agendaManagerSystem: System = {
       if (supplyNodes.length > 0 && demandNodes.length > 0) {
         log.info(
           "agenda-manager",
-          `agenda: Plan active (plannedAt=${logisticsPlan!.plannedAt}), allocateNetwork skipped in favor of Plan-driven operations`,
+          `agenda: Plan active (plannedAt=${logisticsPlan?.plannedAt}), allocateNetwork skipped in favor of Plan-driven operations`,
         );
       }
     }
@@ -748,7 +750,10 @@ export const agendaManagerSystem: System = {
             !isLostCarrier(creep, op)
           ) {
             const idx = operations.indexOf(op);
-            if (idx >= 0) operations[idx]!.carrierName = name;
+            // idx >= 0 ⇒ 槽位必存在；slot 是数组元素的同一引用，原地更新 carrierName
+            // （indexOf/后续 carrierName 检查都依赖引用相等，不能换新对象）。
+            const slot = operations[idx];
+            if (idx >= 0 && slot) slot.carrierName = name;
             break;
           }
         }
@@ -771,7 +776,8 @@ export const agendaManagerSystem: System = {
           });
         if (entry) {
           const idx = operations.indexOf(op);
-          if (idx >= 0) operations[idx]!.carrierName = entry.name;
+          const slot = operations[idx];
+          if (idx >= 0 && slot) slot.carrierName = entry.name;
         }
       }
 
@@ -794,7 +800,8 @@ export const agendaManagerSystem: System = {
               operations[idx] = capped;
               reservations = adjustReservationAmount(reservations, op.id, receipt.amount);
             }
-            const delivered = applyDelivery(operations[idx]!, receipt.amount, ctx.tick);
+            // capped 写回后槽位必存在（?? capped 仅为通过索引类型检查）。
+            const delivered = applyDelivery(operations[idx] ?? capped, receipt.amount, ctx.tick);
             operations[idx] = delivered;
             if (delivered.status === "completed") {
               reservations = releaseReservation(reservations, op.id);

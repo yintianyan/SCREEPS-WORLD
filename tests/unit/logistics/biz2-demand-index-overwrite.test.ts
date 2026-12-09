@@ -75,7 +75,14 @@ function input(overrides: Partial<PlannerInput>): PlannerInput {
     contracts: [],
     deficits: [],
     surpluses: [],
-    capacity: { rooms: [], totalHaulerGap: 0, totalCarrierGap: 0 } as any,
+    capacity: {
+      rooms: [],
+      totalRequiredHaulers: 0,
+      totalRequiredCarriers: 0,
+      totalHaulerGap: 0,
+      totalCarrierGap: 0,
+      empireUtilization: 0,
+    },
     routeCache: new RouteCache(),
     threats: new Map(),
     tick: TICK,
@@ -112,7 +119,7 @@ describe("BIZ-2 阶段 C — 需求显式聚合", () => {
 
     // 聚合语义：base 300 + war 500 合并为一个交付义务，合同对共享 remaining=800 派单
     // （旧 last-write-wins 行为是只剩 war 的 500、base 的 300 被覆盖丢失）。
-    expect(contractReqs[0]!.amount).toBe(800);
+    expect(contractReqs[0]?.amount).toBe(800);
   });
 
   it("同一 (room, resource) 两条来源需求：ad-hoc 聚合为单条全额请求（800），不再重复下单", () => {
@@ -133,16 +140,17 @@ describe("BIZ-2 阶段 C — 需求显式聚合", () => {
     // 聚合语义：两条来源合并为一条交付义务，ad-hoc 只对它出一次单
     // （旧行为是 [500, 300] 两条同目标请求，同一份业务需求被重复下单）。
     expect(adhocReqs).toHaveLength(1);
-    expect(adhocReqs[0]!.amount).toBe(800);
-    expect(adhocReqs[0]!.source.room === "W1N1" && adhocReqs[0]!.destination.room === "W2N1").toBe(
-      true,
-    );
+    const adhocReq = adhocReqs[0];
+    if (!adhocReq) throw new Error("ad-hoc request should exist");
+    expect(adhocReq.amount).toBe(800);
+    expect(adhocReq.source.room === "W1N1" && adhocReq.destination.room === "W2N1").toBe(true);
 
     // 聚合节点保留全部来源清单（registry + war），原因可追溯。
     const [merged] = aggregateDemandNodes([baseDeficit, warDeficit]);
-    expect(merged!.sources).toEqual([{ source: "registry" }, { source: "war", ref: "W3N2" }]);
+    if (!merged) throw new Error("merged demand node should exist");
+    expect(merged.sources).toEqual([{ source: "registry" }, { source: "war", ref: "W3N2" }]);
     // 聚合后代表来源取最高优先级（war > registry）。
-    expect(merged!.source).toBe("war");
-    expect(merged!.priority).toBe(1); // min(2, 1)
+    expect(merged.source).toBe("war");
+    expect(merged.priority).toBe(1); // min(2, 1)
   });
 });

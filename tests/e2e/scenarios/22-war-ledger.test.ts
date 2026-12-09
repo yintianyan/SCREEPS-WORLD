@@ -91,6 +91,33 @@ interface TickSample {
   sources: number;
 }
 
+/** 快照 rawMemory 的观测视图 — 仅建模本场景读取的字段（其余字段不进类型）。 */
+interface RawMemoryShell {
+  rooms?: Record<
+    string,
+    {
+      phase?: {
+        phase?: string;
+        reserve?: number;
+        reserveDelta?: number;
+        drainScore?: number;
+        liquidityScore?: number;
+        bandTicks?: number;
+        srcStallTicks?: number;
+        harvesterCount?: number;
+        sourceCount?: number;
+      };
+      colonyState?: string;
+      economyPressure?: number;
+    }
+  >;
+  kernel?: {
+    strategy?: { posture?: string };
+    warPlan?: { targetRoom?: string; spawned?: number };
+    warIntelLost?: { room: string; since: number };
+  };
+}
+
 /** 解析 PROBE 行（key=value 空格分隔，值可能为 undefined）。 */
 function parseProbe(line: string): ProbeSample | null {
   if (!line.includes("PROBE t=")) return null;
@@ -351,17 +378,17 @@ describe("E2E-022 war 账本 — 战争全程经济不越红线（Scenario F · 
       // 于是读到的是「开战之后」的压力。economyPressure 在 500t 尺度上能从 0.79 跳到 0，
       // 拿滞后样本判红线会把正确行为误判成越线（实测踩过）。rawMemory 随快照自带，零额外往返。
       for (const snap of snaps) {
-        const rm = snap.rawMemory as Record<string, any> | undefined;
+        const rm = snap.rawMemory as RawMemoryShell | undefined;
         const room = rm?.rooms?.[HOME];
         const ph = room?.phase;
-        const warTarget = rm?.kernel?.warPlan?.targetRoom as string | undefined;
-        const lost = rm?.kernel?.warIntelLost as { room: string; since: number } | undefined;
+        const warTarget = rm?.kernel?.warPlan?.targetRoom;
+        const lost = rm?.kernel?.warIntelLost;
         tickSeries.push({
           tick: snap.tick,
-          posture: rm?.kernel?.strategy?.posture as string | undefined,
+          posture: rm?.kernel?.strategy?.posture,
           pressure: Number(room?.economyPressure ?? -1),
-          colonyState: room?.colonyState as string | undefined,
-          phase: ph?.phase as string | undefined,
+          colonyState: room?.colonyState,
+          phase: ph?.phase,
           // 豁免判据的两个输入：绝对总储备 与赤字分累积。入带 tick 若 reserve 已在线之上
           // 且 drainScore=0，说明这次入带不是「花得起的消费被记成失血」，而是别的通道
           // （liquidityScore 物流 / srcStallTicks 采集塌方 / bootstrap 编制不足）——
@@ -388,7 +415,8 @@ describe("E2E-022 war 账本 — 战争全程经济不越红线（Scenario F · 
         // war 链路关键日志全量收集（立项 log.error / demobilize log.info / 姿态切换 / W3 诊断）
         if (/war-planning:|demobilize|war:|posture |DIAG-W3/.test(l)) warLogs.push(l.slice(0, 800));
       }
-      const last = snaps.at(-1)!;
+      const last = snaps.at(-1);
+      if (!last) throw new Error("runTicks 未返回快照样本");
       const mem = await runner.bot.getMemory();
       postureTimeline.push(`t${last.tick}:${mem?.kernel?.strategy?.posture ?? "?"}`);
     }
@@ -410,14 +438,14 @@ describe("E2E-022 war 账本 — 战争全程经济不越红线（Scenario F · 
     // war 窗口（含降级后的 fortify，用于判断中途降级次数）。
     const warTicks = tickSeries.filter(s => s.posture === "war");
     const warSpan = warTicks.length
-      ? warTicks[warTicks.length - 1]!.tick - warTicks[0]!.tick + 1
+      ? (warTicks.at(-1)?.tick ?? 0) - (warTicks[0]?.tick ?? 0) + 1
       : 0;
 
     // storage 红线量的是**战争期间**（打着打着不能饿死）与收官时刻；取全程 min 会把
     // 战后重建期的正常抽干算到战争头上 —— 与 band 指标同款口径错误（实测：war 窗口内
     // reserve 始终 41k~93k，而跌破 8000 发生在停战之后的 t7400+）。
     const warStart = firstWarTick?.tick ?? Number.POSITIVE_INFINITY;
-    const warEnd = warTicks.length ? warTicks[warTicks.length - 1]!.tick : 0;
+    const warEnd = warTicks.length ? (warTicks.at(-1)?.tick ?? 0) : 0;
     const warStorage = probes.filter(s => s.storage >= 0 && s.tick >= warStart && s.tick <= warEnd);
     // 战争期净流量读数：reserve 的总增减 + 「赤字 tick 占比」+ drainScore 峰值。
     // 危机分数统计的是**踩空 footfall 的次数**（draining 一次 +15，不 draining 一次 −40），
@@ -446,14 +474,16 @@ describe("E2E-022 war 账本 — 战争全程经济不越红线（Scenario F · 
       s?.colonyState === "recovery" || s?.colonyState === "bootstrap";
     const bandRuns: BandRun[] = [];
     for (let i = 0; i < tickSeries.length; i++) {
-      if (!inBand(tickSeries[i])) continue;
+      const runStart = tickSeries[i];
+      if (!runStart || !inBand(runStart)) continue;
       let j = i;
       while (j + 1 < tickSeries.length && inBand(tickSeries[j + 1])) j++;
+      const runEnd = tickSeries[j] ?? runStart;
       bandRuns.push({
-        from: tickSeries[i]!.tick,
-        to: tickSeries[j]!.tick,
-        len: tickSeries[j]!.tick - tickSeries[i]!.tick + 1,
-        onset: tickSeries[i]!,
+        from: runStart.tick,
+        to: runEnd.tick,
+        len: runEnd.tick - runStart.tick + 1,
+        onset: runStart,
       });
       i = j;
     }
@@ -461,20 +491,25 @@ describe("E2E-022 war 账本 — 战争全程经济不越红线（Scenario F · 
 
     // 立项前一刻（转换前最后一个 tick）：授权门槛看到的是这个状态。
     const entryIdx = tickSeries.findIndex(s => s.posture === "war");
-    const preEntry = entryIdx > 0 ? tickSeries[entryIdx - 1]! : (tickSeries[entryIdx] ?? null);
-    const finalSample = tickSeries.at(-1)!;
+    const preEntry =
+      entryIdx > 0 ? (tickSeries[entryIdx - 1] ?? null) : (tickSeries[entryIdx] ?? null);
+    const finalSample = tickSeries.at(-1);
+    if (!finalSample) throw new Error("tickSeries 为空 —— 快照 rawMemory 口径不对");
     const firstWarProbe = probes.find(s => s.posture === "war");
 
     // war→非 war 降级（逐 tick 计转换次数，探针网格会把相邻转换合并成 0 或 1 次）。
     const midWarDowngrades: number[] = [];
     for (let i = 1; i < tickSeries.length; i++) {
+      const prev = tickSeries[i - 1];
+      const cur = tickSeries[i];
       if (
-        tickSeries[i - 1]!.posture === "war" &&
-        tickSeries[i]!.posture !== undefined &&
-        tickSeries[i]!.posture !== "war" &&
-        tickSeries[i]!.tick < 8600
+        prev?.posture === "war" &&
+        cur !== undefined &&
+        cur.posture !== undefined &&
+        cur.posture !== "war" &&
+        cur.tick < 8600
       ) {
-        midWarDowngrades.push(tickSeries[i]!.tick);
+        midWarDowngrades.push(cur.tick);
       }
     }
 
@@ -515,7 +550,7 @@ describe("E2E-022 war 账本 — 战争全程经济不越红线（Scenario F · 
       } (investmentReserveFloor=50000; drain=偿付通道/liq=物流通道/stall=采集塌方通道)`,
     );
     console.log(
-      `[soak-evidence] war-ledger entry resolution: warTick=${entryIdx >= 0 ? tickSeries[entryIdx]!.tick : "never"} ` +
+      `[soak-evidence] war-ledger entry resolution: warTick=${entryIdx >= 0 ? (tickSeries[entryIdx]?.tick ?? "never") : "never"} ` +
         `warEntry(cs=${tickSeries[entryIdx]?.colonyState ?? "?"}/ph=${tickSeries[entryIdx]?.phase ?? "?"}) ` +
         `preEntry(cs=${preEntry?.colonyState ?? "?"}/ph=${preEntry?.phase ?? "?"}) ` +
         `preEntryPressure=${preEntry ? preEntry.pressure.toFixed(3) : "n/a"} ` +

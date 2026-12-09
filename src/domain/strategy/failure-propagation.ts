@@ -360,7 +360,9 @@ export function detectRootCause(graph: FailureGraph, symptomId: string): RootCau
   const visited = new Set<string>([symptomId]);
 
   while (queue.length > 0) {
-    const { currentId, path, totalDelay, confidence } = queue.shift()!;
+    const current = queue.shift();
+    if (!current) break;
+    const { currentId, path, totalDelay, confidence } = current;
 
     // 检查是否是根因（没有入边 = 没有上游原因）
     const upstream = reverseAdj.get(currentId);
@@ -383,8 +385,9 @@ export function detectRootCause(graph: FailureGraph, symptomId: string): RootCau
     }
   }
 
-  if (allPaths.length === 0) {
-    // 没有上游 → 症状本身就是根因
+  // 选择置信度最高的路径；allPaths 为空（无上游）→ 症状本身就是根因
+  const best = allPaths.sort((a, b) => b.confidence - a.confidence)[0];
+  if (!best) {
     return {
       symptomId,
       rootCauseId: symptomId,
@@ -395,10 +398,6 @@ export function detectRootCause(graph: FailureGraph, symptomId: string): RootCau
       causalChain: `${symptomNode.description} (root cause itself)`,
     };
   }
-
-  // 选择置信度最高的路径
-  allPaths.sort((a, b) => b.confidence - a.confidence);
-  const best = allPaths[0]!;
 
   // 构建因果链描述
   const chainParts: string[] = [];
@@ -411,7 +410,8 @@ export function detectRootCause(graph: FailureGraph, symptomId: string): RootCau
 
   return {
     symptomId,
-    rootCauseId: best.path[0]!,
+    // BFS 构造的 path 恒含起始节点；?? 仅为满足 noUncheckedIndexedAccess 的可空索引类型
+    rootCauseId: best.path[0] ?? symptomId,
     path: best.path,
     depth: best.path.length - 1,
     totalDelay: best.totalDelay,
@@ -452,7 +452,9 @@ export function analyzeImpact(
   let maxDepth = 0;
 
   while (queue.length > 0) {
-    const { id, depth } = queue.shift()!;
+    const current = queue.shift();
+    if (!current) break;
+    const { id, depth } = current;
     const downstream = forwardAdj.get(id);
     if (!downstream) continue;
 
@@ -468,7 +470,7 @@ export function analyzeImpact(
   const affectedNodes = [...affected];
   const affectedNodeObjs = nodes.filter(n => affected.has(n.id));
   const affectedDomains = [...new Set(affectedNodeObjs.map(n => n.domain))];
-  const affectedRooms = [...new Set(affectedNodeObjs.filter(n => n.room).map(n => n.room!))];
+  const affectedRooms = [...new Set(affectedNodeObjs.flatMap(n => (n.room ? [n.room] : [])))];
 
   const impactSummary = [
     `Impact from ${rootNode.domain}:${rootNode.severity}`,

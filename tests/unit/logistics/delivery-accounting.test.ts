@@ -20,12 +20,14 @@ import { runLogisticsPlanning } from "../../../src/systems/room/logistics-planne
 import { agendaManagerSystem } from "../../../src/systems/empire/agenda-manager";
 import { globalCache } from "../../../src/kernel/global-cache";
 import { mockBudget, mockContext, mockSnapshot, resetGlobals } from "../../support/factories";
+import { must } from "../../support/assertions";
 import { createActiveSupplyContract } from "../../../src/domain/economy/supply-contract";
 import { planLogistics, type PlannerInput } from "../../../src/domain/logistics/planner";
 import {
   createAccounting,
   recordOperationDelivery,
   recordOperationLoss,
+  type TransportAccounting,
 } from "../../../src/domain/logistics/transport-accounting";
 import { RouteCache } from "../../../src/domain/logistics/route-cache";
 import { createRoute } from "../../../src/domain/logistics/route";
@@ -35,8 +37,37 @@ import type { SupplyNode } from "../../../src/domain/operation/supply-node";
 import type { NetworkSnapshot } from "../../../src/domain/operation/network-snapshot";
 import type { OperationContext } from "../../../src/domain/operation/agenda-item";
 import type { TransportRequestV2 } from "../../../src/domain/logistics/transport-request";
+import type { TickContext } from "../../../src/kernel/contracts";
 
 const TICK = 1000;
+
+/** 本文件注入/断言的全局最小结构视图（Game/Memory），替代 `(globalThis as any)`。 */
+interface TestGlobal {
+  Game: { time: number; map: { findRoute: () => unknown[] } };
+  Memory: {
+    rooms: Record<string, Record<string, unknown>>;
+    kernel: { agendas: OperationContext[]; stats: Record<string, Record<string, number>> };
+  };
+}
+
+/** 测试全局访问器 — 以最小结构类型读写 Game/Memory，不再绕过类型检查。 */
+function testGlobal(): TestGlobal {
+  return globalThis as unknown as TestGlobal;
+}
+
+/** 读取 heap 中已初始化的物流会计缓存（未初始化时显式失败，等价原 `!` 的失败语义）。 */
+function accountingOf(): NonNullable<ReturnType<typeof globalCache>["logisticsAccounting"]> {
+  const accounting = globalCache().logisticsAccounting;
+  if (accounting === undefined) throw new Error("logisticsAccounting 未初始化");
+  return accounting;
+}
+
+/** 按义务键取会计条目（缺失时显式失败，等价原 `.find(...)!` 的失败语义）。 */
+function accountingEntry(demandId: string): TransportAccounting {
+  const found = accountingOf().entries.find(e => e.demandId === demandId);
+  if (found === undefined) throw new Error(`会计条目缺失: ${demandId}`);
+  return found;
+}
 
 // ─── 1. demandNodeId：身份与元数据分离 ─────────────────────
 
@@ -92,7 +123,14 @@ function input(overrides: Partial<PlannerInput>): PlannerInput {
     contracts: [],
     deficits: [],
     surpluses: [],
-    capacity: { rooms: [], totalHaulerGap: 0, totalCarrierGap: 0 } as any,
+    capacity: {
+      rooms: [],
+      totalRequiredHaulers: 0,
+      totalRequiredCarriers: 0,
+      totalHaulerGap: 0,
+      totalCarrierGap: 0,
+      empireUtilization: 0,
+    },
     routeCache: new RouteCache(),
     threats: new Map(),
     tick: TICK,
@@ -111,7 +149,10 @@ describe("createRequest — demandId 按 (目标房, 资源) 派生", () => {
       }),
     );
 
-    const req = plan.requests.find(r => r.origin === contract.id)!;
+    const req = must(
+      plan.requests.find(r => r.origin === contract.id),
+      "合同路径请求",
+    );
     expect(req).toBeDefined();
     expect(req.demandId).toBe("demand:W5N1:energy");
     // 身份分离：requestId 每周期重生成，demandId 稳定
@@ -131,7 +172,10 @@ describe("createRequest — demandId 按 (目标房, 资源) 派生", () => {
       }),
     );
 
-    const req = plan.requests.find(r => r.origin === "deficit-adhoc")!;
+    const req = must(
+      plan.requests.find(r => r.origin === "deficit-adhoc"),
+      "ad-hoc 请求",
+    );
     expect(req).toBeDefined();
     expect(req.destination.room).toBe("W5N2");
     expect(req.demandId).toBe("demand:W5N2:energy");
@@ -149,11 +193,12 @@ function storeStub(used: number, free: number) {
     getFreeTypeSpace: () => free,
     getUsedAmount: () => used,
     getAmount: () => used,
-    getUsedTypes: () => ["energy" as any],
-    getTypes: () => ["energy" as any],
+    getUsedTypes: () => ["energy"],
+    getTypes: () => ["energy"],
   };
 }
 
+/** agenda-manager 行为级夹具所需的两枚房快照（口径见 agenda-manager-carrier-binding 测试）。 */
 function fixtureSnapshot(roomName: string) {
   return {
     roomName,
@@ -165,10 +210,10 @@ function fixtureSnapshot(roomName: string) {
     energyAvailable: 8000,
     energyCapacityAvailable: 1200,
     threatCreeps: [],
-  } as any;
+  };
 }
 
-function fixtureCtx(tick: number) {
+function fixtureCtx(tick: number): TickContext {
   return {
     tick,
     budget: { tier: "healthy", isExhausted: () => false, cpuAvailable: 20, used: 5 },
@@ -176,7 +221,7 @@ function fixtureCtx(tick: number) {
     getSnapshot: (roomName: string) => fixtureSnapshot(roomName),
     ownedRooms: ["W0N1", "W0N2"],
     getRoom: () => undefined,
-  } as any;
+  } as unknown as TickContext;
 }
 
 /** 构造带义务身份的 Plan 请求（生产中由 planLogistics/createRequest 产出）。 */
@@ -203,10 +248,11 @@ function empireRequest(): TransportRequestV2 {
 describe("agenda-manager Plan 驱动创建点 — Operation.demandId 固化", () => {
   beforeEach(() => {
     resetGlobals();
-    (globalThis as any).Game.time = TICK;
+    testGlobal().Game.time = TICK;
     // computeRoute 依赖 Game.map.findRoute：返回空路由（hops=0，可达）走 happy path。
-    (globalThis as any).Game.map.findRoute = () => [];
-    (globalThis as any).Memory.rooms.W0N1 = {
+    testGlobal().Game.map.findRoute = () => [];
+    const rooms = testGlobal().Memory.rooms;
+    rooms.W0N1 = {
       colonyState: "normal",
       phase: "steady",
       economyPressure: 0,
@@ -216,10 +262,8 @@ describe("agenda-manager Plan 驱动创建点 — Operation.demandId 固化", ()
       lastHostileAt: 0,
       remoteOps: {},
     };
-    (globalThis as any).Memory.rooms.W0N2 = {
-      ...(globalThis as any).Memory.rooms.W0N1,
-    };
-    (globalThis as any).Memory.kernel.agendas = [];
+    rooms.W0N2 = { ...rooms.W0N1 };
+    testGlobal().Memory.kernel.agendas = [];
   });
 
   it("Plan 请求的 demandId 原样固化到新建 supply Operation 并落盘 Memory.kernel.agendas", () => {
@@ -242,14 +286,17 @@ describe("agenda-manager Plan 驱动创建点 — Operation.demandId 固化", ()
 
     agendaManagerSystem.run(fixtureCtx(TICK));
 
-    const saved = (globalThis as any).Memory.kernel.agendas as OperationContext[];
-    const created = saved.find(op => op.type === "supply");
+    const saved = testGlobal().Memory.kernel.agendas;
+    const created = must(
+      saved.find(op => op.type === "supply"),
+      "新建 supply operation",
+    );
     expect(created).toBeDefined();
     // 绑定链第一环：TransportRequestV2.demandId → Operation.demandId
-    expect(created!.demandId).toBe("demand:W0N2:energy");
-    expect(created!.demandId).toBe(req.demandId);
-    expect(created!.sourceRoom).toBe("W0N1");
-    expect(created!.targetRoom).toBe("W0N2");
+    expect(created.demandId).toBe("demand:W0N2:energy");
+    expect(created.demandId).toBe(req.demandId);
+    expect(created.sourceRoom).toBe("W0N1");
+    expect(created.targetRoom).toBe("W0N2");
   });
 });
 
@@ -280,7 +327,7 @@ function injectNetworkSnapshot(demandRooms: string[], tick: number): void {
     totalFulfilled: 0,
     gap: 0,
   };
-  (globalCache() as any).networkSnapshot = snapshot;
+  globalCache().networkSnapshot = snapshot;
 }
 
 function supplyOperationFor(
@@ -313,6 +360,7 @@ function supplyOperationFor(
 
 /** 复位 heap 槽位 + 预置 stats（观测断言需要 Memory.kernel.stats 存在）。 */
 function resetPlannerHeap(): void {
+  const heap = globalThis as unknown as Record<string, unknown>;
   for (const slot of [
     "networkSnapshot",
     "logisticsPlan",
@@ -321,9 +369,9 @@ function resetPlannerHeap(): void {
     "logisticsCapacity",
     "logisticsLatencyRing",
   ]) {
-    delete (globalThis as any)[slot];
+    delete heap[slot];
   }
-  (globalThis as any).Memory.kernel.stats = {};
+  testGlobal().Memory.kernel.stats = {};
 }
 
 describe("syncAccountingFromOperations — 义务归属与一次性入账", () => {
@@ -333,116 +381,108 @@ describe("syncAccountingFromOperations — 义务归属与一次性入账", () =
   });
 
   it("单笔交付只计一次：op.deliveredAmount 不变时重复同步不重复累加（max-delta 幂等）", () => {
-    (globalThis as any).Game.time = TICK;
+    testGlobal().Game.time = TICK;
     injectNetworkSnapshot([ROOM_ONCE], TICK);
-    (globalThis as any).Memory.kernel.agendas = [
+    testGlobal().Memory.kernel.agendas = [
       supplyOperationFor(`demand:${ROOM_ONCE}:energy`, "running", 400, TICK),
     ];
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
 
     const entryOf = () =>
-      globalCache().logisticsAccounting!.entries.filter(
-        e => e.demandId === `demand:${ROOM_ONCE}:energy`,
-      );
+      accountingOf().entries.filter(e => e.demandId === `demand:${ROOM_ONCE}:energy`);
     expect(entryOf()).toHaveLength(1);
-    expect(entryOf()[0]!.delivered).toBe(400);
+    expect(must(entryOf()[0], "W3N1 会计条目").delivered).toBe(400);
 
     // op 累计不变 → 同步重跑不重复入账
-    (globalThis as any).Game.time = TICK + 100;
+    testGlobal().Game.time = TICK + 100;
     injectNetworkSnapshot([ROOM_ONCE], TICK + 100);
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
-    expect(entryOf()[0]!.delivered).toBe(400);
-    expect(globalCache().logisticsAccounting!.summary.totalDelivered).toBe(400);
+    expect(must(entryOf()[0], "W3N1 会计条目").delivered).toBe(400);
+    expect(accountingOf().summary.totalDelivered).toBe(400);
   });
 
   it("增量跨 tick 单调：op 累计从 400→900 时只补记增量 500，账面单调不回退", () => {
-    (globalThis as any).Game.time = TICK;
+    testGlobal().Game.time = TICK;
     injectNetworkSnapshot([ROOM_ONCE], TICK);
     const op = supplyOperationFor(`demand:${ROOM_ONCE}:energy`, "running", 400, TICK);
-    (globalThis as any).Memory.kernel.agendas = [op];
+    testGlobal().Memory.kernel.agendas = [op];
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
-    expect(
-      globalCache().logisticsAccounting!.entries.find(
-        e => e.demandId === `demand:${ROOM_ONCE}:energy`,
-      )!.delivered,
-    ).toBe(400);
+    expect(accountingEntry(`demand:${ROOM_ONCE}:energy`).delivered).toBe(400);
 
     // op 累计涨到 900：增量 500 入账
-    (globalThis as any).Game.time = TICK + 100;
+    testGlobal().Game.time = TICK + 100;
     injectNetworkSnapshot([ROOM_ONCE], TICK + 100);
-    (globalThis as any).Memory.kernel.agendas = [
+    testGlobal().Memory.kernel.agendas = [
       supplyOperationFor(`demand:${ROOM_ONCE}:energy`, "running", 900, TICK),
     ];
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
-    const entry = globalCache().logisticsAccounting!.entries.find(
-      e => e.demandId === `demand:${ROOM_ONCE}:energy`,
-    )!;
+    const entry = accountingEntry(`demand:${ROOM_ONCE}:energy`);
     expect(entry.delivered).toBe(900);
     expect(entry.remaining).toBe(100);
   });
 
   it("legacy op（部署前存量，无 demandId）计数并跳过：不猜绑、不凭空入账", () => {
-    (globalThis as any).Game.time = TICK;
+    testGlobal().Game.time = TICK;
     injectNetworkSnapshot([ROOM_LEGACY], TICK);
     // 同三元组 (W1N1→W3N2:energy) 的义务在 Plan 中在册，但 op 缺 demandId
-    (globalThis as any).Memory.kernel.agendas = [
-      supplyOperationFor(undefined, "running", 600, TICK),
-    ];
+    testGlobal().Memory.kernel.agendas = [supplyOperationFor(undefined, "running", 600, TICK)];
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
 
-    const entry = globalCache().logisticsAccounting!.entries.find(
-      e => e.demandId === `demand:${ROOM_LEGACY}:energy`,
-    )!;
+    const entry = accountingEntry(`demand:${ROOM_LEGACY}:energy`);
     expect(entry).toBeDefined();
     // 方案 D.4：不按 (source, target, resource) 三元组猜绑 —— 600 不入账
     expect(entry.delivered).toBe(0);
     // 观测留痕：legacy 计数 ≥ 1
-    const obs = (globalThis as any).Memory.kernel.stats.operationAccounting;
+    const obs = must(
+      testGlobal().Memory.kernel.stats.operationAccounting,
+      "stats.operationAccounting",
+    );
     expect(obs).toBeDefined();
     expect(obs.legacyOperations).toBeGreaterThanOrEqual(1);
     expect(obs.lastAt).toBe(TICK);
   });
 
   it("op.demandId 对应的会计条目缺失时计 orphanDeliveries 并跳过（不凭空建账）", () => {
-    (globalThis as any).Game.time = TICK;
+    testGlobal().Game.time = TICK;
     // W3N3 不进需求清单 → Plan 无该义务 → 条目缺失
     injectNetworkSnapshot([], TICK);
-    (globalThis as any).Memory.kernel.agendas = [
+    testGlobal().Memory.kernel.agendas = [
       supplyOperationFor(`demand:${ROOM_ORPHAN}:energy`, "running", 500, TICK),
     ];
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
 
     // 不凭空建账：entries 中不存在该义务条目
-    expect(
-      globalCache().logisticsAccounting!.entries.some(
-        e => e.demandId === `demand:${ROOM_ORPHAN}:energy`,
-      ),
-    ).toBe(false);
-    const obs = (globalThis as any).Memory.kernel.stats.operationAccounting;
+    expect(accountingOf().entries.some(e => e.demandId === `demand:${ROOM_ORPHAN}:energy`)).toBe(
+      false,
+    );
+    const obs = must(
+      testGlobal().Memory.kernel.stats.operationAccounting,
+      "stats.operationAccounting",
+    );
     expect(obs).toBeDefined();
     expect(obs.orphanDeliveries).toBeGreaterThanOrEqual(1);
   });
 
   it("failed op 的未交付部分按同键记入 lost，且终态 op 重复同步不重复累加", () => {
-    (globalThis as any).Game.time = TICK;
+    testGlobal().Game.time = TICK;
     injectNetworkSnapshot([ROOM_LOST], TICK);
-    (globalThis as any).Memory.kernel.agendas = [
+    testGlobal().Memory.kernel.agendas = [
       supplyOperationFor(`demand:${ROOM_LOST}:energy`, "failed", 300, TICK),
     ];
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
 
     const demandId = `demand:${ROOM_LOST}:energy`;
-    let entry = globalCache().logisticsAccounting!.entries.find(e => e.demandId === demandId)!;
+    let entry = accountingEntry(demandId);
     expect(entry.delivered).toBe(300);
     expect(entry.lost).toBe(700);
     expect(entry.remaining).toBe(0);
 
     // 终态 op 每周期重现：max-delta 保证 lost 不重复累加
-    (globalThis as any).Game.time = TICK + 100;
+    testGlobal().Game.time = TICK + 100;
     injectNetworkSnapshot([ROOM_LOST], TICK + 100);
-    (globalThis as any).Memory.kernel.agendas = [supplyOperationFor(demandId, "failed", 300, TICK)];
+    testGlobal().Memory.kernel.agendas = [supplyOperationFor(demandId, "failed", 300, TICK)];
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
-    entry = globalCache().logisticsAccounting!.entries.find(e => e.demandId === demandId)!;
+    entry = accountingEntry(demandId);
     expect(entry.lost).toBe(700);
   });
 });
@@ -502,21 +542,20 @@ describe("syncAccountingFromOperations — 多 Operation 共享义务键的游�
 
   it("两 op 同义务先后交付 100/150 → 账面 delivered=250（不再取 max=150 少计），重复同步不双计", () => {
     const demandId = `demand:${ROOM_MULTI}:energy`;
-    (globalThis as any).Game.time = TICK;
+    testGlobal().Game.time = TICK;
     injectNetworkSnapshot([ROOM_MULTI], TICK);
-    (globalThis as any).Memory.kernel.agendas = [
+    testGlobal().Memory.kernel.agendas = [
       supplyOperationFor(demandId, "running", 100, TICK, "op:W3N5:a"),
       supplyOperationFor(demandId, "running", 150, TICK, "op:W3N5:b"),
     ];
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
 
-    const entryOf = () =>
-      globalCache().logisticsAccounting!.entries.find(e => e.demandId === demandId)!;
+    const entryOf = () => accountingEntry(demandId);
     expect(entryOf().delivered).toBe(250);
     expect(entryOf().remaining).toBe(750);
 
     // 同 op 累计不变 → 同步重跑不双计
-    (globalThis as any).Game.time = TICK + 100;
+    testGlobal().Game.time = TICK + 100;
     injectNetworkSnapshot([ROOM_MULTI], TICK + 100);
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
     expect(entryOf().delivered).toBe(250);
@@ -524,21 +563,20 @@ describe("syncAccountingFromOperations — 多 Operation 共享义务键的游�
 
   it("单 op 增量推进与另一 op 并行：各按自身游标补差，账面单调相加互不覆盖", () => {
     const demandId = `demand:${ROOM_PARALLEL}:energy`;
-    (globalThis as any).Game.time = TICK;
+    testGlobal().Game.time = TICK;
     injectNetworkSnapshot([ROOM_PARALLEL], TICK);
-    (globalThis as any).Memory.kernel.agendas = [
+    testGlobal().Memory.kernel.agendas = [
       supplyOperationFor(demandId, "running", 100, TICK, "op:W3N6:a"),
       supplyOperationFor(demandId, "running", 0, TICK, "op:W3N6:b"),
     ];
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
-    const entryOf = () =>
-      globalCache().logisticsAccounting!.entries.find(e => e.demandId === demandId)!;
+    const entryOf = () => accountingEntry(demandId);
     expect(entryOf().delivered).toBe(100);
 
     // opA 增量推进到 200，opB 首次交付 50 → 200+50=250
-    (globalThis as any).Game.time = TICK + 100;
+    testGlobal().Game.time = TICK + 100;
     injectNetworkSnapshot([ROOM_PARALLEL], TICK + 100);
-    (globalThis as any).Memory.kernel.agendas = [
+    testGlobal().Memory.kernel.agendas = [
       supplyOperationFor(demandId, "running", 200, TICK, "op:W3N6:a"),
       supplyOperationFor(demandId, "running", 50, TICK, "op:W3N6:b"),
     ];
@@ -546,9 +584,9 @@ describe("syncAccountingFromOperations — 多 Operation 共享义务键的游�
     expect(entryOf().delivered).toBe(250);
 
     // 仅 opA 继续推进 → 300+50=350，opB 游标不回退
-    (globalThis as any).Game.time = TICK + 200;
+    testGlobal().Game.time = TICK + 200;
     injectNetworkSnapshot([ROOM_PARALLEL], TICK + 200);
-    (globalThis as any).Memory.kernel.agendas = [
+    testGlobal().Memory.kernel.agendas = [
       supplyOperationFor(demandId, "running", 300, TICK, "op:W3N6:a"),
       supplyOperationFor(demandId, "running", 50, TICK, "op:W3N6:b"),
     ];
@@ -558,21 +596,20 @@ describe("syncAccountingFromOperations — 多 Operation 共享义务键的游�
 
   it("op 终态后游标保留：failed op 重放不回退不重复，后继 op 照常入账", () => {
     const demandId = `demand:${ROOM_TERM}:energy`;
-    (globalThis as any).Game.time = TICK;
+    testGlobal().Game.time = TICK;
     injectNetworkSnapshot([ROOM_TERM], TICK);
-    (globalThis as any).Memory.kernel.agendas = [
+    testGlobal().Memory.kernel.agendas = [
       supplyOperationFor(demandId, "failed", 100, TICK, "op:W3N7:a"),
     ];
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
-    const entryOf = () =>
-      globalCache().logisticsAccounting!.entries.find(e => e.demandId === demandId)!;
+    const entryOf = () => accountingEntry(demandId);
     expect(entryOf().delivered).toBe(100);
     expect(entryOf().lost).toBe(900);
 
     // 终态 op 累计不变 + 后继 op 首次交付 50：终态游标保留（delivered 不回退不重复），后继正常入账
-    (globalThis as any).Game.time = TICK + 100;
+    testGlobal().Game.time = TICK + 100;
     injectNetworkSnapshot([ROOM_TERM], TICK + 100);
-    (globalThis as any).Memory.kernel.agendas = [
+    testGlobal().Memory.kernel.agendas = [
       supplyOperationFor(demandId, "failed", 100, TICK, "op:W3N7:a"),
       supplyOperationFor(demandId, "running", 50, TICK, "op:W3N7:b"),
     ];
@@ -581,7 +618,7 @@ describe("syncAccountingFromOperations — 多 Operation 共享义务键的游�
     expect(entryOf().lost).toBe(900);
 
     // 再同步一轮：终态 op 与后继 op 游标均稳定，账面不漂移
-    (globalThis as any).Game.time = TICK + 200;
+    testGlobal().Game.time = TICK + 200;
     injectNetworkSnapshot([ROOM_TERM], TICK + 200);
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
     expect(entryOf().delivered).toBe(150);
@@ -590,38 +627,34 @@ describe("syncAccountingFromOperations — 多 Operation 共享义务键的游�
 
   it("heap 重启重放：条目丢失（游标随之归零）后按 op 累计量重建 delivered，重放幂等", () => {
     const demandId = `demand:${ROOM_REPLAY}:energy`;
-    (globalThis as any).Game.time = TICK;
+    testGlobal().Game.time = TICK;
     injectNetworkSnapshot([ROOM_REPLAY], TICK);
-    (globalThis as any).Memory.kernel.agendas = [
+    testGlobal().Memory.kernel.agendas = [
       supplyOperationFor(demandId, "running", 400, TICK, "op:W3N8:a"),
       supplyOperationFor(demandId, "running", 600, TICK, "op:W3N8:b"),
     ];
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
-    expect(
-      globalCache().logisticsAccounting!.entries.find(e => e.demandId === demandId)!.delivered,
-    ).toBe(1000);
+    expect(accountingEntry(demandId).delivered).toBe(1000);
 
     // 需求节点移除 → Plan 无该义务 → 已完成条目被清理（等价 heap 重启：条目与游标归零，op 累计量不变）
-    (globalThis as any).Game.time = TICK + 100;
+    testGlobal().Game.time = TICK + 100;
     injectNetworkSnapshot([], TICK + 100);
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
 
     // 需求恢复 → 新条目按 op 累计量重放重建 delivered=1000（而非从零丢失或双计）
-    (globalThis as any).Game.time = TICK + 200;
+    testGlobal().Game.time = TICK + 200;
     injectNetworkSnapshot([ROOM_REPLAY], TICK + 200);
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
-    const rebuilt = globalCache().logisticsAccounting!.entries.find(e => e.demandId === demandId)!;
+    const rebuilt = accountingEntry(demandId);
     expect(rebuilt.delivered).toBe(1000);
     expect(rebuilt.lost).toBe(0);
     // createdAt = 重建 tick → 证明是新条目（游标已归零）而非旧条目续用
     expect(rebuilt.createdAt).toBe(TICK + 200);
 
     // 重放幂等：同数据再同步一轮不双计
-    (globalThis as any).Game.time = TICK + 300;
+    testGlobal().Game.time = TICK + 300;
     injectNetworkSnapshot([ROOM_REPLAY], TICK + 300);
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
-    expect(
-      globalCache().logisticsAccounting!.entries.find(e => e.demandId === demandId)!.delivered,
-    ).toBe(1000);
+    expect(accountingEntry(demandId).delivered).toBe(1000);
   });
 });

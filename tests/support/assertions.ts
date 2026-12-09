@@ -10,6 +10,15 @@ import { expect } from "vitest";
 import type { TestSnapshot } from "./snapshot";
 import { jsErrorLines } from "./errors";
 
+/**
+ * 断言可选值存在并返回非空值 — 测试夹具替代 `!` 的统一出口。
+ * 失败语义与 `!` 等价（同一时刻抛出），但错误信息带定位标签，便于读失败输出。
+ */
+export function must<T>(value: T | undefined | null, label: string): T {
+  if (value === undefined || value === null) throw new Error(`期望存在的值缺失: ${label}`);
+  return value;
+}
+
 /** 快照中指定角色 creep 数 ≥ min。 */
 export function expectRoleCount(
   snap: TestSnapshot,

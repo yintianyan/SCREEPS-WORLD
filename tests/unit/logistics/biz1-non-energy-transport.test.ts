@@ -67,7 +67,14 @@ function input(overrides: Partial<PlannerInput>): PlannerInput {
     contracts: [],
     deficits: [],
     surpluses: [],
-    capacity: { rooms: [], totalHaulerGap: 0, totalCarrierGap: 0 } as any,
+    capacity: {
+      rooms: [],
+      totalRequiredHaulers: 0,
+      totalRequiredCarriers: 0,
+      totalHaulerGap: 0,
+      totalCarrierGap: 0,
+      empireUtilization: 0,
+    },
     routeCache: new RouteCache(),
     threats: new Map(),
     tick: TICK,
@@ -93,10 +100,11 @@ describe("BIZ-1 阶段 B — 非能量运输请求被规划层显式拒绝", () 
 
     // 矿物合同与矿物缺口分别被显式拒绝（合同条目 + ad-hoc 条目，双闸各自落账）。
     expect(plan.unsupported).toHaveLength(2);
-    const contractEntry = plan.unsupported!.find(u => u.origin === contract.id)!;
-    const adhocEntry = plan.unsupported!.find(u => u.origin === "deficit-adhoc")!;
+    const contractEntry = plan.unsupported?.find(u => u.origin === contract.id);
+    const adhocEntry = plan.unsupported?.find(u => u.origin === "deficit-adhoc");
     expect(contractEntry).toBeDefined();
     expect(adhocEntry).toBeDefined();
+    if (!contractEntry || !adhocEntry) throw new Error("unsupported entries should exist");
 
     // 合同条目四字段完整：origin = 合同幂等键；amount = 闸门点可算的合同理论周期量（未夹紧）。
     expect(contractEntry.resource).toBe(MINERAL);

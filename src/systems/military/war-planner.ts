@@ -247,7 +247,8 @@ export const warPlannerSystem: System = {
     if (isAttritionLost(plan.spawned ?? 0, fullSquadSize, CONFIG.war.casualtyMultiplier)) {
       demobilize(ctx.tick, REASON_ATTRITION);
       // 收摊后整军休战 — 下一轮评估前先让经济喘息，防止换目标立即再送。
-      Memory.kernel!.warStandDownUntil = ctx.tick + CONFIG.war.standDownTicks;
+      if (!Memory.kernel) Memory.kernel = {};
+      Memory.kernel.warStandDownUntil = ctx.tick + CONFIG.war.standDownTicks;
     }
   },
 };
@@ -446,10 +447,11 @@ export function demobilize(tick: number, reason: number): void {
     removeRequestsByRole(queue, "attacker", plan.sponsor);
     removeRequestsByRole(queue, "healer", plan.sponsor);
   }
-  delete Memory.kernel!.warPlan;
+  // plan 存在 ⇒ kernel 存在（demobilize 入口已判空），可选链删除等价。
+  delete Memory.kernel?.warPlan;
   // 断供计时随计划一并清除：否则下次重新授权同一目标时，上一轮的黑洞年龄会被继承，
   // 一进门就被判"断供超窗"撤军（战果核验还没做）。
-  delete Memory.kernel!.warIntelLost;
+  delete Memory.kernel?.warIntelLost;
 }
 
 /** 目标是否处于战争黑名单冷却期内。 */
@@ -471,9 +473,10 @@ function pruneWarBlacklist(tick: number): void {
   const bl = Memory.kernel?.warBlacklist;
   if (!bl) return;
   for (const roomName in bl) {
-    if (bl[roomName]! <= tick) delete bl[roomName];
+    // ?? Infinity：与原非空断言同语义（缺值不删，非 0 阈值误删）。
+    if ((bl[roomName] ?? Infinity) <= tick) delete bl[roomName];
   }
-  if (Object.keys(bl).length === 0) delete Memory.kernel!.warBlacklist;
+  if (Object.keys(bl).length === 0) delete Memory.kernel?.warBlacklist;
 }
 
 /** 在途核弹台账登记一次发射（落地到期 = 当前 tick + 引擎飞行时长 50k）。 */
@@ -490,9 +493,9 @@ function pruneNukeLedger(tick: number): void {
   const ledger = Memory.kernel?.nukesInFlight;
   if (!ledger) return;
   for (const target in ledger) {
-    const live = ledger[target]!.filter(landAt => landAt > tick);
+    const live = (ledger[target] ?? []).filter(landAt => landAt > tick);
     if (live.length === 0) delete ledger[target];
     else ledger[target] = live;
   }
-  if (Object.keys(ledger).length === 0) delete Memory.kernel!.nukesInFlight;
+  if (Object.keys(ledger).length === 0) delete Memory.kernel?.nukesInFlight;
 }

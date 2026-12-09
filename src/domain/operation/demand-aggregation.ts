@@ -13,6 +13,10 @@ const SOURCE_PRECEDENCE: Record<string, number> = {
   registry: 2,
 };
 
+/** registry 兜底优先级 — SOURCE_PRECEDENCE.registry 的运行时读数（索引签名下
+ * 取值恒为 number|undefined，聚合兜底需要具名常量而非非空断言）。 */
+const REGISTRY_PRECEDENCE = SOURCE_PRECEDENCE.registry ?? 2;
+
 /** criticality 严重度权重（数值越小越严重），用于取组内最重分级。 */
 const CRITICALITY_SEVERITY: Record<Criticality, number> = {
   critical: 0,
@@ -53,8 +57,9 @@ export function aggregateDemandNodes(deficits: readonly DemandNode[]): DemandNod
 
   const aggregated: DemandNode[] = [];
   for (const group of groups.values()) {
-    if (group.length === 1) {
-      aggregated.push(group[0]!);
+    const sole = group[0];
+    if (group.length === 1 && sole) {
+      aggregated.push(sole);
     } else {
       aggregated.push(mergeDemandGroup(group));
     }
@@ -66,7 +71,9 @@ export function aggregateDemandNodes(deficits: readonly DemandNode[]): DemandNod
  * 合并同键需求组（组内 ≥ 2 条）。规则见 aggregateDemandNodes 的 JSDoc。
  */
 function mergeDemandGroup(group: readonly DemandNode[]): DemandNode {
-  const first = group[0]!;
+  const first = group[0];
+  // 调用方保证组内 ≥1 条（length===1 && 有值才直通）；此守卫仅为通过索引类型检查。
+  if (!first) throw new Error("mergeDemandGroup 需要非空需求组");
   let requested = 0;
   let fulfilled = 0;
   let remaining = 0;
@@ -120,5 +127,5 @@ function mergeDemandGroup(group: readonly DemandNode[]): DemandNode {
 
 /** 节点来源的解析优先级（未填 source 的既有节点按 registry 处理）。 */
 function sourcePrecedenceOf(node: DemandNode): number {
-  return SOURCE_PRECEDENCE[node.source ?? "registry"] ?? SOURCE_PRECEDENCE.registry!;
+  return SOURCE_PRECEDENCE[node.source ?? "registry"] ?? REGISTRY_PRECEDENCE;
 }

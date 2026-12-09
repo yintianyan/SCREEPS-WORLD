@@ -20,6 +20,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { runLogisticsPlanning } from "../../../src/systems/room/logistics-planner";
 import { globalCache } from "../../../src/kernel/global-cache";
 import { mockBudget, mockContext, mockSnapshot, resetGlobals } from "../../support/factories";
+import { must } from "../../support/assertions";
 import type { NetworkSnapshot } from "../../../src/domain/operation/network-snapshot";
 import type { SupplyNode } from "../../../src/domain/operation/supply-node";
 import type { DemandNode } from "../../../src/domain/operation/demand-node";
@@ -32,6 +33,17 @@ const RESOURCE = "energy";
 const DEMAND_ID = `demand:${TARGET}:${RESOURCE}`;
 /** 三元组前缀：requestId 格式 "tr:<scope>:<source>:<target>:<resource>:<seq>"。 */
 const TRIPLE_PREFIX = `tr:empire:${SOURCE}:${TARGET}:${RESOURCE}:`;
+
+/** 本文件注入的全局最小结构视图（Game/Memory），替代 `(globalThis as any)`。 */
+interface TestGlobal {
+  Game: { time: number };
+  Memory: { kernel: { agendas: OperationContext[] } };
+}
+
+/** 测试全局访问器 — 以最小结构类型读写 Game/Memory，不再绕过类型检查。 */
+function testGlobal(): TestGlobal {
+  return globalThis as unknown as TestGlobal;
+}
 
 function supplyNode(transferable: number): SupplyNode {
   return {
@@ -78,7 +90,7 @@ function injectNetworkSnapshot(tick: number): void {
     totalFulfilled: 0,
     gap: 0,
   };
-  (globalCache() as any).networkSnapshot = snapshot;
+  globalCache().networkSnapshot = snapshot;
 }
 
 /**
@@ -122,34 +134,37 @@ describe("BIZ-3 正向 — 交付按义务归属、一次性入账（经 runLogi
       "logisticsCapacity",
       "logisticsLatencyRing",
     ]) {
-      delete (globalThis as any)[slot];
+      delete (globalThis as unknown as Record<string, unknown>)[slot];
     }
   });
 
   it("同一交付义务跨周期只保留一条会计条目，100 单位交付只计一次（新旧请求视图是同一义务的两个视图）", () => {
     // ── 周期 1：规划产生首个请求视图 r1（会计 delivered = 0）──
-    (globalThis as any).Game.time = 1000;
+    testGlobal().Game.time = 1000;
     injectNetworkSnapshot(1000);
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
 
     const afterCycle1 = globalCache();
-    const r1 = afterCycle1.logisticsPlan!.plan.requests[0]!;
+    const r1 = must(afterCycle1.logisticsPlan?.plan.requests[0], "周期 1 请求视图 r1");
     expect(r1.requestId.startsWith(TRIPLE_PREFIX)).toBe(true);
     // 义务身份：requestId 跨周期重生成，demandId 跨周期稳定
     expect(r1.demandId).toBe(DEMAND_ID);
-    const acc1 = afterCycle1.logisticsAccounting!.entries.find(e => e.demandId === DEMAND_ID)!;
+    const acc1 = must(
+      afterCycle1.logisticsAccounting?.entries.find(e => e.demandId === DEMAND_ID),
+      "周期 1 会计条目",
+    );
     expect(acc1.delivered).toBe(0);
 
     // ── 现实世界发生一次 100 单位交付（回执记在 Operation.deliveredAmount）──
-    (globalThis as any).Memory.kernel.agendas = [supplyOperation(100, 1000)];
+    testGlobal().Memory.kernel.agendas = [supplyOperation(100, 1000)];
 
     // ── 周期 2：规划重跑，同一义务生成新请求视图 r2（requestId 序号递增）──
-    (globalThis as any).Game.time = 1100;
+    testGlobal().Game.time = 1100;
     injectNetworkSnapshot(1100);
     runLogisticsPlanning(mockContext(mockSnapshot(), mockBudget()));
 
     const afterCycle2 = globalCache();
-    const r2 = afterCycle2.logisticsPlan!.plan.requests[0]!;
+    const r2 = must(afterCycle2.logisticsPlan?.plan.requests[0], "周期 2 请求视图 r2");
     // 前置确认：r2 是新请求视图（ID 不同），但与 r1 是同一交付义务。
     expect(r2.requestId).not.toBe(r1.requestId);
     expect(r2.requestId.startsWith(TRIPLE_PREFIX)).toBe(true);
@@ -158,18 +173,18 @@ describe("BIZ-3 正向 — 交付按义务归属、一次性入账（经 runLogi
     // ── 义务视角断言（阶段 D）──
     // entries 只有一条（键 = demandId）：旧实现按三元组把交付复制进 r1/r2 两条
     // 独立条目（各记 100 = 重复计账 200），新实现同一义务共享一条会计。
-    const demandEntries = afterCycle2.logisticsAccounting!.entries.filter(
+    const demandEntries = afterCycle2.logisticsAccounting?.entries.filter(
       e => e.demandId === DEMAND_ID,
     );
     expect(demandEntries).toHaveLength(1);
 
     // 100 只计一次：交付归属到义务本身（r1 在册期间发生），新视图 r2 不再凭空
     // 继承一条独立副本，也不重置会计。
-    expect(demandEntries[0]!.delivered).toBe(100);
+    expect(must(demandEntries?.[0], "义务会计条目").delivered).toBe(100);
     // lastRequestId 刷新为最新请求视图（显示用途），会计数字不随请求重生而重置。
-    expect(demandEntries[0]!.lastRequestId).toBe(r2.requestId);
+    expect(must(demandEntries?.[0], "义务会计条目").lastRequestId).toBe(r2.requestId);
     // remaining = 1000 - 100 = 900：义务视角下剩余量真实（旧缺陷下新请求条目
     // 被旧交付压掉 100，下游 LogisticsHealth 的 backlog/交付率口径失真）。
-    expect(demandEntries[0]!.remaining).toBe(900);
+    expect(must(demandEntries?.[0], "义务会计条目").remaining).toBe(900);
   });
 });

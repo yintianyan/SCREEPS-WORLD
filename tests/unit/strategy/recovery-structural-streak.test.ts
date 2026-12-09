@@ -81,7 +81,7 @@ describe("streak 连续无法归因升级（纯函数语义）", () => {
     }
     // 只有第 5 个周期触发；第 6 个周期（streak=6）不重复报
     expect(firedCount).toBe(1);
-    expect(streaks!.get("energy:energy_redirect")).toBe(6);
+    expect(streaks?.get("energy:energy_redirect")).toBe(6);
   });
 
   it("归因成功（kept 出现同 domain:type）→ streak 清零；重新累计后是新的一次升级", () => {
@@ -90,7 +90,7 @@ describe("streak 连续无法归因升级（纯函数语义）", () => {
     for (let i = 0; i < STRUCTURAL_NO_ROOM_ESCALATION_STREAK; i++) {
       streaks = reconcileStructuralNoRoomStreak(streaks, blockedCycle()).streaks;
     }
-    expect(streaks!.get("energy:energy_redirect")).toBe(5);
+    expect(streaks?.get("energy:energy_redirect")).toBe(5);
 
     // 归因成功 → 清零
     const attributed = reconcileStructuralNoRoomStreak(streaks, attributedCycle());
@@ -132,8 +132,8 @@ describe("streak 连续无法归因升级（纯函数语义）", () => {
     // energy 达 5 → fire；spawn 只累计到 3 → 不 fire（两键互不牵连）
     expect(energyFired).toBe(1);
     expect(spawnFired).toBe(0);
-    expect(streaks!.get("energy:energy_redirect")).toBe(5);
-    expect(streaks!.get("spawn:spawn_recovery")).toBe(3);
+    expect(streaks?.get("energy:energy_redirect")).toBe(5);
+    expect(streaks?.get("spawn:spawn_recovery")).toBe(3);
   });
 
   it("条件消失（既无 blocked 也无归因）→ streak 移除，连续性断裂", () => {
@@ -141,7 +141,7 @@ describe("streak 连续无法归因升级（纯函数语义）", () => {
     for (let i = 0; i < 4; i++) {
       streaks = reconcileStructuralNoRoomStreak(streaks, blockedCycle()).streaks;
     }
-    expect(streaks!.get("energy:energy_redirect")).toBe(4);
+    expect(streaks?.get("energy:energy_redirect")).toBe(4);
 
     // 一个空周期（问题消失）→ 表清空；再出现时从 1 重新起算，不会借旧值提前触发
     const gap = reconcileStructuralNoRoomStreak(streaks, emptyCycle());
