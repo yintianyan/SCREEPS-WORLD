@@ -14,7 +14,7 @@ import {
   evaluateExpansionRhythm,
   type ExpansionOutcomeKind,
 } from "../../../domain/expansion/rhythm";
-import { querySquad, globalCache } from "../../../kernel/global-cache";
+import { querySquad } from "../../../kernel/global-cache";
 import { cancelRequestsByHome } from "../../../domain/spawn/queue";
 
 type ExpansionState = NonNullable<KernelMemory["expansion"]>;
@@ -108,17 +108,6 @@ export function enqueueTerminalOutcome(
   if (kind) {
     updateRhythmRing(kind, tick);
   }
-
-  // 清理 globalCache().lastExpansionOutcome（兼容期：保留旧字段供未迁移消费者）
-  // 接入 OutcomeChannel 后 experience-collector 从 channel drain 读取，不再依赖此字段
-  globalCache().lastExpansionOutcome = {
-    target: expansion.target,
-    outcomeCode,
-    completedTick: tick,
-    duration: tick - openedAt,
-    startedAt: openedAt,
-    decisionId: expansion.decisionId,
-  };
 }
 
 /** ExpansionResult → outcome code（eventLog 兼容）。 */

@@ -9,7 +9,6 @@ import {
   type DepositIntel,
   type IntelSource,
   type RoomIntel,
-  type RoomObservation,
 } from "../domain/intel";
 import { getRoomIntel } from "./intelligence";
 import { globalCache, observeCounters } from "../kernel/global-cache";
@@ -77,13 +76,7 @@ export const roomObserverSystem: System = {
       // room-state 系统每 tick 更新 roomMem.phase，此处仅读取并输出。
       const phase = roomMem.phase;
       if (phase) {
-        logPhaseIfChangedOrDue(
-          ctx.tick,
-          snapshot.roomName,
-          undefined, // 前一个相位名称不再在此追踪（room-state 已写入）
-          phase.phase as ColonyPhase,
-          phase,
-        );
+        logPhaseIfChangedOrDue(ctx.tick, snapshot.roomName, phase.phase as ColonyPhase, phase);
       }
 
       // 邻居房情报 — 远矿/扩张选址的数据源。
@@ -545,13 +538,11 @@ function backfillPathCost(homeRoom: string): void {
 function logPhaseIfChangedOrDue(
   tick: number,
   roomName: string,
-  _prevPhase: ColonyPhase | undefined,
   newPhase: ColonyPhase,
   state: NonNullable<RoomMemory["phase"]>,
 ): void {
   const due = tick % PHASE_LOG_INTERVAL === 0;
   if (!due) return;
-  void newPhase;
   log.info(
     "room-observer",
     `[PERIODIC] phase/${roomName}: phase=${newPhase}` +
@@ -560,6 +551,3 @@ function logPhaseIfChangedOrDue(
       ` state=${Memory.rooms[roomName]?.colonyState ?? "?"}`,
   );
 }
-
-// RoomObservation 类型再导出占位（保持 import 面与语义一致）。
-export type { RoomObservation };

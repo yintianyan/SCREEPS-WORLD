@@ -1,6 +1,6 @@
 /** Supply Contract */
 
-import type { EmpireRoomRole } from "./empire-role";
+import { codeToRole, roleToCode, type EmpireRoomRole } from "./empire-role";
 import type { OperationPriority, ResourceType } from "../operation/agenda-item";
 
 // ─── Contract 状态机 ──────────────────────────────────────
@@ -490,11 +490,6 @@ export interface ContractMemorySnapshot {
  * 纯函数。
  */
 export function serializeContract(c: SupplyContract): ContractMemorySnapshot {
-  // 内联 roleToCode 逻辑避免循环依赖
-  const roleCode = (r: EmpireRoomRole | undefined): string | undefined => {
-    if (!r) return undefined;
-    return r === "core" ? "C" : r === "production" ? "P" : r === "support" ? "S" : "R";
-  };
   const statusCode = (s: ContractStatus): string => {
     switch (s) {
       case "proposed":
@@ -526,8 +521,8 @@ export function serializeContract(c: SupplyContract): ContractMemorySnapshot {
     ac: c.activatedAt,
     tm: c.terminatedAt,
     dm: Math.round(c.degradedRateMultiplier * 100),
-    sr: roleCode(c.sourceRole),
-    tr2: roleCode(c.targetRole),
+    sr: c.sourceRole ? roleToCode(c.sourceRole) : undefined,
+    tr2: c.targetRole ? roleToCode(c.targetRole) : undefined,
     rs: c.reason.slice(0, 40),
   };
 }
@@ -556,21 +551,6 @@ export function contractEndpointsHaveStorage(
 }
 
 export function deserializeContract(s: ContractMemorySnapshot): SupplyContract {
-  const codeToRole = (c: string | undefined): EmpireRoomRole | undefined => {
-    if (!c) return undefined;
-    switch (c) {
-      case "C":
-        return "core";
-      case "P":
-        return "production";
-      case "S":
-        return "support";
-      case "R":
-        return "remote";
-      default:
-        return undefined;
-    }
-  };
   const codeToStatus = (c: string): ContractStatus => {
     switch (c) {
       case "P":

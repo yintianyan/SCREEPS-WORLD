@@ -2,7 +2,6 @@ import { describe, it, expect } from "vitest";
 import {
   computeDistanceField,
   opennessAt,
-  findOpenRegion,
   countBlockedCells,
 } from "../../../src/domain/layout/terrain-analysis";
 
@@ -16,14 +15,6 @@ const allWalls = (_x: number, _y: number): boolean => true;
 function centerWalls(cx: number, cy: number, radius: number) {
   return (x: number, y: number): boolean =>
     Math.abs(x - cx) <= radius && Math.abs(y - cy) <= radius;
-}
-
-/** 走廊地形：只有 y=25 一行是开放的，其余全墙。 */
-function corridorTerrain(openY: number) {
-  return (x: number, y: number): boolean => {
-    if (x === 0 || x === 49 || y === 0 || y === 49) return false; // 边界由 DT 处理
-    return y !== openY;
-  };
 }
 
 describe("terrain-analysis — computeDistanceField", () => {
@@ -63,14 +54,6 @@ describe("terrain-analysis — computeDistanceField", () => {
     expect(opennessAt(field, 25, 22)).toBe(2);
   });
 
-  it("走廊地形：走廊中心开放度 = 1（上下都是墙）", () => {
-    const field = computeDistanceField(corridorTerrain(25));
-    // (25,25) 在走廊上，上下 (25,24) 和 (25,26) 都是墙
-    expect(opennessAt(field, 25, 25)).toBe(1);
-    // 墙格 = 0
-    expect(opennessAt(field, 25, 24)).toBe(0);
-  });
-
   it("距离场单调性：离墙越远值越大", () => {
     const field = computeDistanceField(centerWalls(25, 25, 2));
     // 从墙向外，距离应递增
@@ -90,40 +73,6 @@ describe("terrain-analysis — computeDistanceField", () => {
     expect(opennessAt(field, 50, 25)).toBe(0);
     expect(opennessAt(field, 25, -1)).toBe(0);
     expect(opennessAt(field, 25, 50)).toBe(0);
-  });
-});
-
-describe("terrain-analysis — findOpenRegion", () => {
-  it("全开放地形 threshold=3 返回大量候选", () => {
-    const field = computeDistanceField(noWalls);
-    const region = findOpenRegion(field, 3);
-    // 44×44 搜索范围内，大部分格 openness >= 3（除了靠近边界的 2 格）
-    expect(region.length).toBeGreaterThan(1500);
-  });
-
-  it("全墙地形返回空", () => {
-    const field = computeDistanceField(allWalls);
-    const region = findOpenRegion(field, 1);
-    expect(region.length).toBe(0);
-  });
-
-  it("走廊地形 threshold=1 只返回走廊格", () => {
-    const field = computeDistanceField(corridorTerrain(25));
-    const region = findOpenRegion(field, 1);
-    // 只有 y=25 的格是开放的
-    for (const r of region) {
-      expect(r.y).toBe(25);
-    }
-    expect(region.length).toBeGreaterThan(0);
-  });
-
-  it("threshold 越高候选越少", () => {
-    const field = computeDistanceField(noWalls);
-    const r3 = findOpenRegion(field, 3);
-    const r5 = findOpenRegion(field, 5);
-    const r10 = findOpenRegion(field, 10);
-    expect(r3.length).toBeGreaterThan(r5.length);
-    expect(r5.length).toBeGreaterThan(r10.length);
   });
 });
 

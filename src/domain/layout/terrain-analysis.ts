@@ -56,31 +56,6 @@ export function opennessAt(field: DistanceField, x: number, y: number): number {
   return field[x * 50 + y] ?? 0;
 }
 
-/**
- * 找到开放度 >= threshold 的所有格。threshold 含义：3 → 3×3 无墙
- * （最小核心）、4 → 约 4 格半径无墙（标准核心）、5 → 约 5 格半径
- * （宽松核心）。bounds 默认 [3,46]，留出边界安全距离。
- */
-export function findOpenRegion(
-  field: DistanceField,
-  threshold: number,
-  bounds: { minX: number; maxX: number; minY: number; maxY: number } = {
-    minX: 3,
-    maxX: 46,
-    minY: 3,
-    maxY: 46,
-  },
-): { x: number; y: number; openness: number }[] {
-  const results: { x: number; y: number; openness: number }[] = [];
-  for (let x = bounds.minX; x <= bounds.maxX; x++) {
-    for (let y = bounds.minY; y <= bounds.maxY; y++) {
-      const v = field[x * 50 + y]!;
-      if (v >= threshold) results.push({ x, y, openness: v });
-    }
-  }
-  return results;
-}
-
 /** 计算 (cx,cy) 为中心、radius 方形区域内被墙/边界阻挡的格数；blockedCells 越少 = 核心模板落地越顺利。 */
 export function countBlockedCells(
   cx: number,
