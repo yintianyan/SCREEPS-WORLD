@@ -91,14 +91,6 @@ describe("yield 请求 TTL", () => {
     expect(handled).toBe(false);
     expect(blocker.move).not.toHaveBeenCalled();
   });
-
-  it("兼容旧格式（纯数字，global reset 前残留）：当 tick 执行", () => {
-    const blocker = mockMover("blocker");
-    g().__yieldRequests = { blocker: 3 };
-
-    const handled = checkAndExecuteYield(blocker as any);
-    expect(handled).toBe(true);
-  });
 });
 
 // ─── parked creep 响应让路 ────────────────────────────

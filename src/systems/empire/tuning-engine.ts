@@ -71,7 +71,7 @@ export const tuningEngineSystem: System = {
     // applyAdjustment 写入 Memory 后污染房间 B 的 getRoleBounds 读取（读-写隔离：
     // 评估基于 tick 开头世界状态，调整在 tick 内缓冲）。
     //
-    // 快照循环从 TUNABLE_ROLES（与 CONFIG.roles 对齐的 13 角色）派生，不再硬编码
+    // 快照循环从 CONFIG.roles 派生，不再维护重复的角色清单
     // 4 角色。evaluator 当前只对前 4 角色产出调整，其余快照项无规则消费即空转；
     // 补全集是为「未来 evaluator 加入新角色规则时无需改 tuning-engine」的前置准备。
     const snapshots = [...ctx.snapshots()];

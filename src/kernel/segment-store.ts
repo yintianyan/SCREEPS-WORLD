@@ -14,19 +14,13 @@ import { log } from "./log";
 
 // ─── Segment ID 常量 ────────────────────────────────────────
 
-// segment id 真相源 = CONFIG.memory.segments 配额表；
-// 此处仅保留兼容别名。新增段必须先在配额表登记（≤10 active）。
-const SEG_IDS = CONFIG.memory.segments as Record<string, { id: number } | number>;
-function segId(name: string, fallback: number): number {
-  const entry = SEG_IDS[name];
-  return typeof entry === "number" ? fallback : (entry?.id ?? fallback);
-}
-export const SEGMENT_LAYOUT = segId("layout", 0);
-export const SEGMENT_CPU = segId("cpu", 1);
-export const SEGMENT_EVENT_LOG = segId("eventLog", 2);
-export const SEGMENT_ECONOMY = segId("economy", 3);
+// segment id 真相源 = CONFIG.memory.segments 配额表。新增段必须先在此登记（≤10 active）。
+export const SEGMENT_LAYOUT = CONFIG.memory.segments.layout.id;
+export const SEGMENT_CPU = CONFIG.memory.segments.cpu.id;
+export const SEGMENT_EVENT_LOG = CONFIG.memory.segments.eventLog.id;
+export const SEGMENT_ECONOMY = CONFIG.memory.segments.economy.id;
 /** Segment 5: 情报玩家域冷存（月级 TTL 长记忆，heap reset 后须存活）。 */
-export const SEGMENT_INTEL_PLAYERS = segId("intelPlayers", 5);
+export const SEGMENT_INTEL_PLAYERS = CONFIG.memory.segments.intelPlayers.id;
 
 // ─── 容量常量 ───────────────────────────────────────────────
 

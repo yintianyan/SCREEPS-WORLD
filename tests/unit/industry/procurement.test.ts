@@ -6,7 +6,6 @@ import {
   expandCommodityDemands,
   isBaseMineral,
   isIntermediateCompound,
-  computeMaxBuyPrice,
   adjustMaxPrice,
 } from "../../../src/domain/industry/procurement";
 import type { ProcurementDemand } from "../../../src/kernel/global-cache";
@@ -248,41 +247,6 @@ describe("isIntermediateCompound", () => {
   });
 });
 
-// ─── computeMaxBuyPrice ───────────────────────────────────
-
-describe("computeMaxBuyPrice — 价格分级", () => {
-  const maxBuyPrice = { H: 1.5, O: 1.5, U: 1.5, L: 1.5, K: 1.5, Z: 1.5, X: 5 };
-
-  it("基础矿直接用配置值", () => {
-    expect(computeMaxBuyPrice("H", maxBuyPrice)).toBe(1.5);
-    expect(computeMaxBuyPrice("X", maxBuyPrice)).toBe(5);
-  });
-
-  it("中间产物 = 最贵基础矿 × 2", () => {
-    // 最贵 = X(5) × 2 = 10
-    expect(computeMaxBuyPrice("OH", maxBuyPrice)).toBe(10);
-    expect(computeMaxBuyPrice("ZK", maxBuyPrice)).toBe(10);
-    expect(computeMaxBuyPrice("UL", maxBuyPrice)).toBe(10);
-  });
-
-  it("G 作为中间产物走 ×2 通道", () => {
-    // G 在 INTERMEDIATE_COMPOUNDS 集合中
-    expect(computeMaxBuyPrice("G", maxBuyPrice)).toBe(10);
-  });
-
-  it("T1+ 化合物 = 最贵基础矿 × 5", () => {
-    // 最贵 = X(5) × 5 = 25
-    expect(computeMaxBuyPrice("UH", maxBuyPrice)).toBe(25);
-    expect(computeMaxBuyPrice("XGH2O", maxBuyPrice)).toBe(25);
-    expect(computeMaxBuyPrice("GHO2", maxBuyPrice)).toBe(25);
-  });
-
-  it("配置中已有的资源直接查表（如 G 配了价格）", () => {
-    const withG = { ...maxBuyPrice, G: 2.0 };
-    expect(computeMaxBuyPrice("G", withG)).toBe(2.0);
-  });
-});
-
 // ─── adjustMaxPrice（阶段 5：动态价格调整）─────────────────
 
 describe("adjustMaxPrice — 优先级动态价格调整", () => {
@@ -302,24 +266,6 @@ describe("adjustMaxPrice — 优先级动态价格调整", () => {
   it("边界：priority=30 触发上浮", () => {
     expect(adjustMaxPrice(10, 29)).toBe(10);
     expect(adjustMaxPrice(10, 30)).toBe(15);
-  });
-
-  it("与 computeMaxBuyPrice 组合 — 基础矿 boost 需求", () => {
-    const maxBuyPrice = { H: 1.5, O: 1.5, U: 1.5, L: 1.5, K: 1.5, Z: 1.5, X: 5 };
-    // 基础矿 H，boost 级 priority=35
-    const base = computeMaxBuyPrice("H", maxBuyPrice);
-    const adjusted = adjustMaxPrice(base, 35);
-    expect(base).toBe(1.5);
-    expect(adjusted).toBe(2.25); // 1.5 × 1.5
-  });
-
-  it("与 computeMaxBuyPrice 组合 — 化合物 commodity 需求不上浮", () => {
-    const maxBuyPrice = { H: 1.5, O: 1.5, U: 1.5, L: 1.5, K: 1.5, Z: 1.5, X: 5 };
-    // 化合物 XGH2O，commodity 级 priority=12
-    const base = computeMaxBuyPrice("XGH2O", maxBuyPrice);
-    const adjusted = adjustMaxPrice(base, 12);
-    expect(base).toBe(25); // 5 × 5
-    expect(adjusted).toBe(25); // 不上浮
   });
 
   it("零价格不放大", () => {

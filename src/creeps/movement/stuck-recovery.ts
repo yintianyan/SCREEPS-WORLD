@@ -42,15 +42,12 @@ function requestYield(blockerName: string, dir: number): void {
 export function checkAndExecuteYield(creep: Creep): boolean {
   const g = globalCache() as any;
   if (!g.__yieldRequests) return false;
-  const req = g.__yieldRequests[creep.name] as { dir: number; tick: number } | number | undefined;
+  const req = g.__yieldRequests[creep.name] as { dir: number; tick: number } | undefined;
   if (req === undefined) return false;
   delete g.__yieldRequests[creep.name];
-  // 兼容旧格式（纯数字）— global reset 前的残留。
-  const dir = typeof req === "number" ? req : req.dir;
-  const requestedAt = typeof req === "number" ? Game.time : req.tick;
   // 过期请求丢弃：方向已无意义，执行只会产生随机位移。
-  if (Game.time - requestedAt > YIELD_REQUEST_TTL) return false;
-  const result = creep.move(dir as DirectionConstant);
+  if (Game.time - req.tick > YIELD_REQUEST_TTL) return false;
+  const result = creep.move(req.dir as DirectionConstant);
   recordIntent("move", result);
   if (result === OK || result === ERR_TIRED) {
     recordTraffic(creep);

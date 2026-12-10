@@ -22,9 +22,7 @@ describe("E7 site progress — 真实接线", () => {
     progress: 0,
     progressTotal: 1000,
     lastProgressTick: staleAgo,
-    builderVisits: 0,
     workerCreepsInRoom: 0,
-    siteAge: E7_STALE_TICKS + 1,
     ...over,
   });
 
@@ -50,7 +48,7 @@ describe("E7 site progress — 真实接线", () => {
       bootTick,
       systemLastRun: {},
       p3Systems,
-      siteProgresses: [site({ structureType: "road", progress: 100, builderVisits: 3 })],
+      siteProgresses: [site({ structureType: "road", progress: 100 })],
     });
     expect(res.violations.some(v => v.id === `siteStaleNoWorker:W1N1:abc123`)).toBe(true);
   });
@@ -62,7 +60,7 @@ describe("E7 site progress — 真实接线", () => {
       bootTick,
       systemLastRun: {},
       p3Systems,
-      siteProgresses: [site({ workerCreepsInRoom: 2, builderVisits: 5, progress: 100 })],
+      siteProgresses: [site({ workerCreepsInRoom: 2, progress: 100 })],
     });
     const ids = res.violations.map(v => v.id);
     expect(ids.some(v => v === `siteStaleWorkerIdle:W1N1:abc123`)).toBe(true);
@@ -108,7 +106,7 @@ describe("E7 site progress — 真实接线", () => {
       bootTick: 0,
       systemLastRun: {},
       p3Systems,
-      siteProgresses: [site({ lastProgressTick: 0, siteAge: 5000 })],
+      siteProgresses: [site({ lastProgressTick: 0 })],
     });
     expect(res.violations.some(v => v.id.startsWith("siteStale"))).toBe(false);
   });
@@ -251,14 +249,11 @@ describe("E7/E8 故障注入 — recordPathSuccess/recordPathFailure 状态流�
   });
 
   it("site progress tracker — 进度变化时更新 lastProgressTick", () => {
-    const tracker = new Map<
-      string,
-      { lastProgress: number; lastProgressTick: number; builderVisits: number }
-    >();
+    const tracker = new Map<string, { lastProgress: number; lastProgressTick: number }>();
     (globalThis as any).siteProgressTracker = tracker;
 
     // 首次记录
-    tracker.set("site1", { lastProgress: 0, lastProgressTick: 100, builderVisits: 0 });
+    tracker.set("site1", { lastProgress: 0, lastProgressTick: 100 });
 
     // 进度变化
     const prev = tracker.get("site1")!;
@@ -269,7 +264,6 @@ describe("E7/E8 故障注入 — recordPathSuccess/recordPathFailure 状态流�
     tracker.set("site1", {
       lastProgress: newProgress,
       lastProgressTick: progressChanged ? 200 : prev.lastProgressTick,
-      builderVisits: prev.builderVisits,
     });
 
     expect(tracker.get("site1")!.lastProgress).toBe(500);
@@ -277,13 +271,10 @@ describe("E7/E8 故障注入 — recordPathSuccess/recordPathFailure 状态流�
   });
 
   it("site progress tracker — 进度不变时保持原 lastProgressTick", () => {
-    const tracker = new Map<
-      string,
-      { lastProgress: number; lastProgressTick: number; builderVisits: number }
-    >();
+    const tracker = new Map<string, { lastProgress: number; lastProgressTick: number }>();
     (globalThis as any).siteProgressTracker = tracker;
 
-    tracker.set("site2", { lastProgress: 500, lastProgressTick: 100, builderVisits: 2 });
+    tracker.set("site2", { lastProgress: 500, lastProgressTick: 100 });
 
     // 进度不变
     const prev = tracker.get("site2")!;
@@ -294,21 +285,17 @@ describe("E7/E8 故障注入 — recordPathSuccess/recordPathFailure 状态流�
     tracker.set("site2", {
       lastProgress: newProgress,
       lastProgressTick: progressChanged ? 200 : prev.lastProgressTick,
-      builderVisits: prev.builderVisits,
     });
 
     expect(tracker.get("site2")!.lastProgressTick).toBe(100);
   });
 
   it("已消失的 site 从 tracker 清理", () => {
-    const tracker = new Map<
-      string,
-      { lastProgress: number; lastProgressTick: number; builderVisits: number }
-    >();
+    const tracker = new Map<string, { lastProgress: number; lastProgressTick: number }>();
     (globalThis as any).siteProgressTracker = tracker;
 
-    tracker.set("site1", { lastProgress: 100, lastProgressTick: 50, builderVisits: 0 });
-    tracker.set("site2", { lastProgress: 200, lastProgressTick: 60, builderVisits: 1 });
+    tracker.set("site1", { lastProgress: 100, lastProgressTick: 50 });
+    tracker.set("site2", { lastProgress: 200, lastProgressTick: 60 });
 
     // 模拟 site2 已消失
     const gameSites: Record<string, unknown> = { site1: {} };

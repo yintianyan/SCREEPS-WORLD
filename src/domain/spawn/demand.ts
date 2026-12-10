@@ -1318,7 +1318,7 @@ export function evaluateDemand(
     // upgrader 数量由 storage 水位 + economyPressure 驱动的 demand 逻辑自然调节。
     // RCL8 时按 body WORK 数折算 creep 上限（15W → 1 个恰好顶满引擎 15/tick）。
     if (snapshot.rcl >= 8) {
-      const maxWorkParts = upgradeCfg.maxWorkParts ?? upgradeCfg.rcl8MaxWorkParts;
+      const maxWorkParts = upgradeCfg.maxWorkParts;
       const maxCountByWork = Math.max(1, Math.floor(maxWorkParts / workPerBody));
       upgraderTarget = Math.min(upgraderTarget, maxCountByWork);
       // WORK 限速也是真实生效的结构钳位，必须写进 clamp ——

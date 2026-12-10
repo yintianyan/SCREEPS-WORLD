@@ -18,41 +18,6 @@ export function isIntermediateCompound(resource: string): boolean {
 }
 
 /**
- * 根据资源类型计算市场买入价格上限。
-
- * 分级策略：
- * - 基础矿：直接用 fallbackMaxBuyPrice 或行情快照动态计算。
- * - 中间产物：最贵基础矿价格 × 2（加工溢价容忍）。
- * - 化合物（T1-T3）：最贵基础矿价格 × 5（高级加工溢价）。
- * - 其他资源（power/G 等）：配置值或回退。
-
- * 注意：terminal-manager 已改用 market-pricing.ts 的 computeDynamicBuyPrice
- * 做行情驱动定价，此函数仅保留向后兼容（测试/回退路径）。
-
- * @param resource 资源类型。
- * @param maxBuyPrice CONFIG.market.fallbackMaxBuyPrice 映射（向后兼容接口）。
- * @returns 价格上限（credits/单位），0 表示不买。
- */
-export function computeMaxBuyPrice(
-  resource: string,
-  maxBuyPrice: Readonly<Record<string, number>>,
-): number {
-  // 基础矿：直接查表。
-  const direct = maxBuyPrice[resource];
-  if (direct !== undefined && direct > 0) return direct;
-
-  // 非基础矿：以最贵基础矿价格为基准。
-  const maxBase = Math.max(...Object.values(maxBuyPrice));
-
-  // 中间产物：×2（1 步加工溢价）。
-  if (isIntermediateCompound(resource)) return maxBase * 2;
-
-  // T1+ 化合物：×5（多步加工溢价）。
-  // G 也走中间产物通道（×2），但 G 也可走 maxBuyPrice 直查（如果配置了）。
-  return maxBase * 5;
-}
-
-/**
  * 汇总多房间的采购需求表，按 priority 降序排序，过期需求清除。
  * 同资源的多个需求取最大 priority + 合并 amount（取 max 而非 sum 防重复计数）。
 
@@ -215,10 +180,9 @@ const HIGH_PRIORITY_PRICE_MULTIPLIER = 1.5;
  * - priority ≥ 30（boost/war 级）：价格上限上浮 50%（时间价值 > 价格差异）
  * - priority < 30（commodity/反应原料级）：维持基准价格
 
- * 安全约束：即使上浮，仍受 computeMaxBuyPrice 的资源类型分级约束 —
- * 基础矿上浮后仍 ≤ maxBuyPrice × 1.5，不会无限制加价。
+ * 调用方将调整值与资源的 fallback 价格上限取较小值，避免优先级加价越过价格红线。
 
- * @param basePrice computeMaxBuyPrice 计算的基准价格上限。
+ * @param basePrice 行情驱动的基准价格上限。
  * @param priority 需求优先级（0-100）。
  * @returns 调整后的价格上限。
  */

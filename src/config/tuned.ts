@@ -3,43 +3,8 @@
 import { CONFIG } from "./index";
 import { clampParam } from "../domain/tuning/bounds";
 
-/**
- * 可调优角色全集 — 与 CONFIG.roles 的 key 集合对齐（role-config-parity 测试
- * 已断言 CONFIG.roles 与 bootstrap 注册表双向一致）。单一来源：ROLE_PARAM_MAP
- * 与 tuning-engine 的 bounds 快照循环都从本数组派生，避免双源漂移
- * （评审修正：原稿 7 角色 map 与 4 角色快照双漂移）。
- * TUNING_BOUNDS（domain/tuning/bounds.ts）目前只为前 4 角色
- * （hauler/harvester/upgrader/builder）配置 floor/ceiling，其余角色的
- * clampParam 是 no-op — 补全集是防未来 tuning 接管新角色时漏配钳制规则
- * 写出离谱值的前置准备。
- */
-export const TUNABLE_ROLES = [
-  "hauler",
-  "harvester",
-  "upgrader",
-  "builder",
-  "remoteHarvester",
-  "remoteHauler",
-  "reserver",
-  "distributor",
-  "porter",
-  "linkKeeper",
-  "worker",
-  "defender",
-  "remoteDefender",
-  "claimer",
-  "scout",
-  "mineralMiner",
-  "labTender",
-  "attacker",
-  "rangedAttacker",
-  "dismantler",
-  "healer",
-  "pbCollector",
-  "coreClearer",
-  "carrier",
-  "depositHarvester",
-] as const;
+/** CONFIG.roles 是调优角色全集，新增角色无需维护第二份名称清单。 */
+export const TUNABLE_ROLES = Object.keys(CONFIG.roles) as Array<keyof typeof CONFIG.roles>;
 
 /** 角色 → 参数路径映射，用于 clampParam 安全钳制。从 TUNABLE_ROLES 派生。 */
 const ROLE_PARAM_MAP: Readonly<Record<string, { min: string; max: string }>> = Object.fromEntries(

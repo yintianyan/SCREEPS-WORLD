@@ -136,12 +136,6 @@ export interface SiteProgressSnapshot {
   /** 最近一次进度变化的 tick。 */
   lastProgressTick: number;
   /**
-   * builder 到达次数 —— ⚠️**由 `site.progress` 反推**（`kernel.ts` 的采集器），
-   * 因此它与 `progress===0` **同源**，不能当第二件独立证据用。保留只为兼容旧读数。
-   * 独立的那一件是下面的 `workerCreepsInRoom`。
-   */
-  builderVisits: number;
-  /**
    * 该 site 所在房内**我方「能施工」的 creep 数**（= 带 ≥1 个 WORK 部件的我方 creep，实时）。
    * ⚠️**不是**「role===builder 的数量」：远矿路是通勤 hauler 建的（`remote-hauler.ts:89 buildRoadSiteUnderfoot`），
    *   只数 builder 会把所有远矿停滞误报成「没派人」。
@@ -151,13 +145,6 @@ export interface SiteProgressSnapshot {
    * ⇒ E7 据此把停滞拆成两类互斥且各自可行动的读数（见 `evaluateExpectations` 的 E7 段）。
    */
   workerCreepsInRoom: number;
-  /**
-   * site 年龄（tick）。
-   * ⚠️采集器给的其实是 `tick - lastProgressTick`（首次见到该 site 时为 0），
-   * 与 `noProg` 是同一个量 ⇒ 本字段**不能**用来推断"site 是哪一拍放下的"。
-   * 命名沿用旧读数，等真接入放置时刻再改语义。
-   */
-  siteAge: number;
 }
 
 // ── E8: 关键路径持续失败 ─────────────────────────────────────

@@ -711,14 +711,13 @@ export interface GlobalCache {
   };
 
   /** E7: site 进度追踪 — 跨 tick 记录每个 site 的进度快照，用于检测长期无进展。
-   * key = site id，value = { lastProgress, lastProgressTick, builderVisits }。
+   * key = site id，value = { lastProgress, lastProgressTick }。
    * heap 存储 — global reset 丢失可接受（追踪数据是观测数据，reset 后重建）。 */
   siteProgressTracker?: Map<
     string,
     {
       lastProgress: number;
       lastProgressTick: number;
-      builderVisits: number;
     }
   >;
 

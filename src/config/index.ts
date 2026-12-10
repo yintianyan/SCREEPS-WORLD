@@ -52,7 +52,7 @@ export const CONFIG = {
       // 5: 情报玩家域冷存（月级 TTL，heap reset 后须存活）
       intelPlayers: { id: 5 },
       // 6–9 预留。
-    } as Record<string, { id: number } | number>,
+    },
   },
 
   kernel: {
@@ -495,8 +495,6 @@ export const CONFIG = {
      * storage 取能走到工地可能要 20+ tick）；20 tick 的 lease 会在通勤途中过期，
      * 导致每 tick 重分配 — creep 在「摇摆」。仅在条件真正变化时才重分配。 */
     leaseDuration: 50,
-    /** 每个 source 的目标 work parts 总数（向后兼容，优先使用分级配置）。 */
-    sourceTargetWorkParts: 5,
     /** 能量低于此阈值时触发紧急抢占 — 释放普通任务转为 fill。 */
     emergencyFillThreshold: 300,
     /** 单个 source 最多可同时分配的矿工数（maxWorkers 语义 = creep 数而非目标 WORK 数）。
@@ -581,8 +579,6 @@ export const CONFIG = {
        * upgrader 数量由 storage 水位 + economyPressure 驱动的 demand 逻辑自然调节。
        * 参见 demand.ts 中的 maxCountByWork 逻辑（RCL<8 时不禁用）。 */
       maxWorkParts: 15,
-      /** @deprecated 使用 maxWorkParts 代替（保留向后兼容）。 */
-      rcl8MaxWorkParts: 15,
       /** upgrader 单次从 storage 取能上限（防止 storage 突降触发 economyPressure）。
        * 单向律下 storage 的长途读侧是 porter，此额度由 porter 取能水位表使用。 */
       perTickWithdrawLimit: 500,
@@ -654,18 +650,6 @@ export const CONFIG = {
     },
     /** 能量危机检测与响应参数。 */
     crisis: {
-      /** @deprecated 实际逻辑在 domain/economy/phase.ts DEFAULT_PHASE_OPTIONS（保留仅为避免破坏性变更）。 */
-      sourceFullRatio: 0.85,
-      /** @deprecated 实际逻辑在 domain/economy/phase.ts DEFAULT_PHASE_OPTIONS（保留仅为避免破坏性变更）。 */
-      energyThresholdRatio: 0.4,
-      /** @deprecated 实际逻辑在 domain/economy/phase.ts DEFAULT_PHASE_OPTIONS（保留仅为避免破坏性变更）。 */
-      energyThresholdCap: 400,
-      /** @deprecated 实际逻辑在 domain/economy/phase.ts DEFAULT_PHASE_OPTIONS（保留仅为避免破坏性变更）。 */
-      enterScore: 100,
-      /** @deprecated 实际逻辑在 domain/economy/phase.ts DEFAULT_PHASE_OPTIONS（保留仅为避免破坏性变更）。 */
-      exitScore: 40,
-      /** @deprecated 实际逻辑在 domain/economy/phase.ts DEFAULT_PHASE_OPTIONS（保留仅为避免破坏性变更）。 */
-      scoreStep: 10,
       /** 危机时仅当 ticksToDowngrade 低于此值才保留 1 个 upgrader 保级，否则停升级省能。 */
       downgradeGuard: 3000,
     },
