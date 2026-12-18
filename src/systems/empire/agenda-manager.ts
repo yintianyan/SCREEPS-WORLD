@@ -1,5 +1,6 @@
 /** Agenda Manager 系统 */
 import type { Priority, System, TickContext } from "../../kernel/contracts";
+import { CONFIG } from "../../config";
 import { globalCache, querySquad } from "../../kernel/global-cache";
 import { queryEconomy } from "../room/economy";
 import {
@@ -68,17 +69,17 @@ import { RebalanceState, decideRebalance, markRebalanced } from "../../domain/op
 import { log } from "../../kernel/log";
 import { pruneStaleCarrierBinding } from "../../domain/operation/op-binding";
 
-/** 默认 Operation 超时（tick）。2000 tick ≈ 运输 + 验证 + 重试。 */
-const DEFAULT_OPERATION_DEADLINE = 2000;
-
-/** 归档终态 Operation 的延迟（tick）。终态保留 N tick 后清理。 */
-const TERMINAL_RETENTION = 1000;
+/** Operation 超时与终态保留 — 唯一来源 CONFIG.agenda（治理：周期策略可追溯）。 */
+const DEFAULT_OPERATION_DEADLINE = CONFIG.agenda.operationDeadline;
+const TERMINAL_RETENTION = CONFIG.agenda.terminalRetention;
 
 /** 路由缓存（heap，跨 tick 不持久 — 失效后下次重算）。
  * 修复：添加 TTL 失效条件。
  * 旧逻辑：routeCache 永不失效（除非 global reset），与 logistics-planner 的 RouteCache（TTL=5000）不一致。
- * 修复后：routeCache 条目带 timestamp，超过 ROUTE_CACHE_TTL 后失效重算。 */
-const ROUTE_CACHE_TTL = 5000; // 与 logistics-planner RouteCache TTL 一致
+ * 修复后：routeCache 条目带 timestamp，超过 TTL 后失效重算。
+ * TTL 唯一来源 CONFIG.logistics.routeCacheTtl —— 两个消费方曾各自内联 5000，
+ * "看起来一致但没有推导关系"，单侧改值即漂移。 */
+const ROUTE_CACHE_TTL = CONFIG.logistics.routeCacheTtl;
 const routeCache = new Map<
   string,
   { from: string; to: string; hops: number; reachable: boolean; cachedAt: number }

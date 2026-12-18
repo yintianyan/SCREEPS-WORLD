@@ -232,7 +232,9 @@ export function flushSkips(): void {
 
   // 修复：滑动窗口 — 保留上一窗口快照，而非完全清空。
   // 防止外部采集器恰好在重置后拉取到空数据，丢失跨窗口趋势。
-  if (Game.time % 500 === 0) {
+  // 窗口周期从 CONFIG.memory.ttl.skipReasons.maxAge 读取（hook 行的 maxAge 语义 =
+  // 本族的清理/轮换周期，登记与实现单一来源）。
+  if (Game.time % CONFIG.memory.ttl.skipReasons!.maxAge === 0) {
     Memory.kernel.prevSkipReasons = Memory.kernel.skipReasons;
     Memory.kernel.skipReasons = {};
   }

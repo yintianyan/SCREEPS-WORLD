@@ -1,3 +1,4 @@
+import { CONFIG } from "../../config";
 import type {
   Blueprint,
   BlueprintCell,
@@ -970,15 +971,8 @@ export interface DefenseOptions {
   maxLinesPerCycle: number;
 }
 
-export const DEFAULT_DEFENSE_OPTIONS: DefenseOptions = {
-  // RCL 门禁从 4 降为 3 — RCL3 是"刚有 Tower 但无 rampart"的最脆弱窗口期。
-  minRcl: 3,
-  defenseRadius: 7,
-  // v3 增强：3→5 — 旧 3 格线在宽出口留缺口可绕行；5 格形成连续封锁面。
-  lineLength: 5,
-  // v3 增强：1→2 — 2 条线提供纵深，首线被破后第二线为 tower 争取输出窗口。
-  maxLinesPerCycle: 2,
-};
+/** 生产默认值 — 唯一来源是 {@link CONFIG.layout.defense}（类型化投影）。 */
+export const DEFAULT_DEFENSE_OPTIONS: DefenseOptions = CONFIG.layout.defense;
 
 /** 8 方向单位向量（对应 atan2 的 8 个 45° 扇区，0 = 东，顺时针）。 */
 const OCTANT_VECTORS: ReadonlyArray<readonly [number, number]> = [

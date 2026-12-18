@@ -76,8 +76,10 @@ const DEPOSIT_YIELD_SAFETY_RATIO = 0.9;
 /**
  * 行军威胁房记忆 TTL（tick）— 与 PB 侧同口径：intel room 域是 heap、global reset
  * 即空，跨房采集者靠 kernel.threatRooms 记忆绕开驻守房。
+ * 唯一来源 CONFIG.intel.depositThreatMemoryTicks（与 powerFarm.threatMemoryTicks
+ * 同值不同义：deposit 采集规避 vs PB 行军路由，不合并）。
  */
-const THREAT_MEMORY_TICKS = 50000;
+const THREAT_MEMORY_TICKS = CONFIG.intel.depositThreatMemoryTicks;
 
 /** 行军规避房上限（写 creep memory.avoidRooms，短 key 有界口径）。 */
 const AVOID_ROOMS_CAP = 40;
@@ -102,8 +104,9 @@ function currentThreatSet(tick: number, myUsername: string | undefined): Set<str
  * intel 快照的最大可采信年龄（tick）。
  * deposit 寿命通常数万拍，5,000 拍前的观测仍可用来派工；再旧就必须等 observer 刷新，
  * 避免朝一个已经采空/消失的 deposit 送人。
+ * 唯一来源 CONFIG.intel.depositIntelMaxAgeTicks。
  */
-const DEPOSIT_INTEL_MAX_AGE_TICKS = 5000;
+const DEPOSIT_INTEL_MAX_AGE_TICKS = CONFIG.intel.depositIntelMaxAgeTicks;
 
 /** 已存活采集者占用的 deposit id（Game.creeps 是全帝国可见的，不受视野限制）。 */
 function collectLiveDepositIds(): Set<string> {

@@ -1,5 +1,6 @@
 /** Expansion Candidate Model (v2) */
 
+import { CONFIG } from "../../config";
 import type { RoomIntel, RoomKind } from "../intel";
 
 /** 候选房生命周期状态。 */
@@ -113,6 +114,61 @@ export interface CandidateScoreBreakdown {
   total: number;
 }
 
+/** 候选地形门阈值（唯一数值来源：CONFIG.expansion.candidateGates）。 */
+export interface CandidateGates {
+  /** 自然墙占比上限（0..1）。 */
+  maxWallRatio: number;
+  /** 最佳锚点到 controller 的最大曼哈顿距离。 */
+  maxAnchorToController: number;
+  /** 最佳锚点评分下限。 */
+  minBestAnchorScore: number;
+  /** 遗留 spawn 到最佳锚点的最大距离。 */
+  maxLeftoverSpawnToAnchor: number;
+  /** 锚点周围模板格可放率下限（0..1）。 */
+  minAnchorPlaceableRatio: number;
+}
+
+/** 地形门判据的输入字段（RoomIntel 载荷与 TerrainSummary 的公共子集；undefined = 未侦察，不否决）。 */
+export interface TerrainGateInput {
+  wallRatio?: number;
+  anchorToController?: number;
+  bestAnchorScore?: number;
+  leftoverSpawnToAnchor?: number;
+  anchorPlaceableRatio?: number;
+}
+
+/**
+ * 候选地形门（选点前置硬否决）— 唯一门控实现，三个环节共用同一把尺：
+ * - buildCandidate（发现）：Intel 刷新时立项前否决；
+ * - revalidateCandidate（重评）：Intel 未刷新的保留候选也按当前规则重判；
+ * - plan-adapter.isCandidateStillValid（执行前复核）：TOCTOU 防护，立项时的门在执行前再判一次。
+ *
+ * 判定顺序有意义（first-match-wins），vetoReason 前缀字符串是观测契约
+ * （日志与测试按前缀匹配），不得改名。阈值语义与校准依据见 CONFIG.expansion.candidateGates 注释。
+ */
+export function terrainGateVetoReason(
+  gates: CandidateGates,
+  t: TerrainGateInput,
+): string | undefined {
+  if (t.wallRatio !== undefined && t.wallRatio > gates.maxWallRatio)
+    return `terrain-walls=${t.wallRatio.toFixed(2)}`;
+  if (t.anchorToController !== undefined && t.anchorToController > gates.maxAnchorToController)
+    return `anchor-far-ctrl=${t.anchorToController}`;
+  if (t.bestAnchorScore !== undefined && t.bestAnchorScore < gates.minBestAnchorScore)
+    return `anchor-score=${t.bestAnchorScore.toFixed(1)}`;
+  if (
+    t.leftoverSpawnToAnchor !== undefined &&
+    t.leftoverSpawnToAnchor > gates.maxLeftoverSpawnToAnchor
+  )
+    return `leftover-spawn-far=${t.leftoverSpawnToAnchor}`;
+  if (
+    t.anchorPlaceableRatio !== undefined &&
+    t.anchorPlaceableRatio < gates.minAnchorPlaceableRatio
+  )
+    return `anchor-fit=${t.anchorPlaceableRatio.toFixed(2)}`;
+  return undefined;
+}
+
 /**
  * 从 RoomIntel + 上下文构建候选房初始模型。
 
@@ -174,24 +230,9 @@ export function buildCandidate(
   else if ((intel.enemySpawns ?? 0) > 0) vetoReason = `enemySpawns=${intel.enemySpawns}`;
   else if (owned.has(roomName)) vetoReason = "already-owned";
   else if (released.has(roomName)) vetoReason = "recently-released";
-  // 选点前置：地形/布局在 claim **之前** 就用同一套锚点尺否决。
-  // W38S58 实测反例：wallRatio 0.50、anchorToController 28 ⇒ 必须在立项前被拒。
-  // 2026-11-08 放宽 0.3→0.5：私服 W8N3 周边 10 个候选的墙比集中在 0.32–0.49，
-  // 0.3 会把 U/L/H/O 矿房全部挡死（原料扩张长期为 0）；0.5 仍拒绝 0.62 的 Z 房，
-  // 且 anchorPlaceableRatio < 0.85 等布局门继续兜底。
-  else if (intel.wallRatio !== undefined && intel.wallRatio > 0.5)
-    vetoReason = `terrain-walls=${intel.wallRatio.toFixed(2)}`;
-  else if (intel.anchorToController !== undefined && intel.anchorToController > 25)
-    vetoReason = `anchor-far-ctrl=${intel.anchorToController}`;
-  else if (intel.bestAnchorScore !== undefined && intel.bestAnchorScore < 0)
-    vetoReason = `anchor-score=${intel.bestAnchorScore.toFixed(1)}`;
-  // 回 claim 房若遗留 spawn 离最佳锚点过远（>12），说明布局已被旧资产锚死，
-  // 新房会继承一条长通勤骨架（W38S58：spawn 28,28 vs controller 15,13 的教训）。
-  else if (intel.leftoverSpawnToAnchor !== undefined && intel.leftoverSpawnToAnchor > 12)
-    vetoReason = `leftover-spawn-far=${intel.leftoverSpawnToAnchor}`;
-  // 锚点周围模板格可放率 <85% ⇒ 布局必然残缺（30% 墙的模拟缺口 ≤20%）。
-  else if (intel.anchorPlaceableRatio !== undefined && intel.anchorPlaceableRatio < 0.85)
-    vetoReason = `anchor-fit=${intel.anchorPlaceableRatio.toFixed(2)}`;
+  // 选点前置：地形/布局在 claim **之前** 就用同一套锚点尺否决（校准依据与阈值
+  // 见 CONFIG.expansion.candidateGates）。门控逻辑与重评/执行复核共用 terrainGateVetoReason。
+  else vetoReason = terrainGateVetoReason(CONFIG.expansion.candidateGates, intel);
 
   // 初始状态
   let status: CandidateStatus = "DISCOVERED";
@@ -249,16 +290,8 @@ export function revalidateCandidate(
   else if (isHostileReserved) vetoReason = `reservedBy=${ctrl.reservedBy}`;
   else if (owned.has(candidate.roomName)) vetoReason = "already-owned";
   else if (released.has(candidate.roomName)) vetoReason = "recently-released";
-  else if (t.wallRatio !== undefined && t.wallRatio > 0.5)
-    vetoReason = `terrain-walls=${t.wallRatio.toFixed(2)}`;
-  else if (t.anchorToController !== undefined && t.anchorToController > 25)
-    vetoReason = `anchor-far-ctrl=${t.anchorToController}`;
-  else if (t.bestAnchorScore !== undefined && t.bestAnchorScore < 0)
-    vetoReason = `anchor-score=${t.bestAnchorScore.toFixed(1)}`;
-  else if (t.leftoverSpawnToAnchor !== undefined && t.leftoverSpawnToAnchor > 12)
-    vetoReason = `leftover-spawn-far=${t.leftoverSpawnToAnchor}`;
-  else if (t.anchorPlaceableRatio !== undefined && t.anchorPlaceableRatio < 0.85)
-    vetoReason = `anchor-fit=${t.anchorPlaceableRatio.toFixed(2)}`;
+  // 与 buildCandidate 同一把尺（发现/重评共用；阈值见 CONFIG.expansion.candidateGates）。
+  else vetoReason = terrainGateVetoReason(CONFIG.expansion.candidateGates, t);
 
   candidate.vetoReason = vetoReason;
   if (vetoReason) {

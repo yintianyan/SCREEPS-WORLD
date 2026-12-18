@@ -1,4 +1,5 @@
 import type { Priority, System, TickContext } from "../kernel/contracts";
+import { CONFIG } from "../config";
 import { budgetedPathSearch } from "../kernel/path-budget";
 import { summarizeTerrain } from "../domain/layout/terrain-intel";
 import { classifyRoomByName, highwayRoomNamesInRange } from "../domain/intel";
@@ -21,28 +22,15 @@ import { findSourcesCached } from "../creeps/support/room-scans";
  */
 const PHASE_LOG_INTERVAL = 50;
 
-/** 邻居情报刷新间隔（tick）。房态/归属变化慢，50 tick 足够且零 CPU 压力。 */
-const INTEL_SCAN_INTERVAL = 50;
-
-/** Observer 视野请求间隔（tick）。每次挑一个最陈旧的邻房刷新。 */
-const OBSERVE_INTERVAL = 25;
-
-/** intel 视野数据的陈旧阈值（tick）— 超过则值得用 observer 刷新。 */
-const INTEL_STALE_AFTER = 2000;
-
-/** observer 射程（线性距离，房数）。
- * 引擎上限是 10，但实测距离 10 的目标经常拿不到视野（lostVision），
- * 且 8 房以外的 deposit 通勤成本过高 —— 取 8，把观察预算留给可运营的资源点。 */
-const OBSERVER_RANGE = 8;
-
-/** 已知有 Deposit/Power Bank 的 highway 房刷新周期（tick）：资源点寿命约 5,000，1,500 足够。 */
-const RESOURCE_HIGHWAY_REFRESH_AGE = 1500;
-
-/** 空 highway 房的巡检周期（tick）：用于发现“后来新生成”的 Deposit/Power Bank。 */
-const EMPTY_HIGHWAY_REFRESH_AGE = 3000;
-
-/** 视野失败后的冷却（tick）：避免反复挑中不存在的房，把观察窗口全耗在 lostVision 上。 */
-const OBSERVE_LOST_VISION_COOLDOWN = 5000;
+// 观察调度族 — 唯一来源 CONFIG.intel.observe（治理：观察频率直接影响 CPU 与情报新鲜度）。
+// INTEL_HANDOFF_CAP 缓冲上限留实现：存储协议上限，非业务保留时长。
+const INTEL_SCAN_INTERVAL = CONFIG.intel.observe.scanInterval;
+const OBSERVE_INTERVAL = CONFIG.intel.observe.observeInterval;
+const INTEL_STALE_AFTER = CONFIG.intel.observe.staleAfter;
+const OBSERVER_RANGE = CONFIG.intel.observe.range;
+const RESOURCE_HIGHWAY_REFRESH_AGE = CONFIG.intel.observe.resourceHighwayRefreshAge;
+const EMPTY_HIGHWAY_REFRESH_AGE = CONFIG.intel.observe.emptyHighwayRefreshAge;
+const OBSERVE_LOST_VISION_COOLDOWN = CONFIG.intel.observe.lostVisionCooldown;
 
 /** 观察交接缓冲上限（条）。超限丢弃最旧——观察可复采，丢弃无损失风险。 */
 const INTEL_HANDOFF_CAP = 128;

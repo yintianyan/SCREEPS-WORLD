@@ -123,8 +123,9 @@ export const flowPlannerSystem: System = {
         },
         policy: {
           storageFloor: CONFIG.economy.waterlines.upgradeEnergyFloorStorage,
-          linkCapacity: 800,
-          linkLossRatio: 0.03,
+          // link 传输模型参数与 economy.link 其余字段同一参数对象（不再内联 800/0.03）。
+          linkCapacity: CONFIG.economy.link.capacity,
+          linkLossRatio: CONFIG.economy.link.lossRatio,
         },
       });
 

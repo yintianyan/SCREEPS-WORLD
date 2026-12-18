@@ -1,10 +1,9 @@
-/** 请求池纯函数单测——防超卖供给账/生成聚合/TTL 过期回执/饥饿老化。 */
+/** 请求池纯函数单测——防超卖供给账/生成聚合/TTL 过期回执/收缩闸。 */
 import { describe, it, expect } from "vitest";
 import {
   supplyLedger,
   buildTransportRequests,
   reconcileRegistry,
-  promoteAged,
   applyShrink,
   type SupplySource,
   type LeaseSummary,
@@ -106,27 +105,5 @@ describe("applyShrink — L2 池收缩", () => {
     expect(applyShrink(reqs, false)).toBe(reqs);
     const out = applyShrink(reqs, true);
     expect(out.map(r => r.key)).toEqual(["a", "b"]);
-  });
-});
-
-describe("promoteAged — 饥饿老化", () => {
-  it("P≥2 且超龄提级一次；P0/P1 不适用", () => {
-    const registry = new Map<
-      string,
-      { firstSeen: number; claimed: boolean; promotedOnce?: boolean }
-    >([
-      ["p3", { firstSeen: 0, claimed: false }],
-      ["young", { firstSeen: 190, claimed: false }],
-    ]);
-    const reqs: TransportRequest[] = [
-      { key: "p3", resource: "energy", amount: 10, priority: 3 },
-      { key: "young", resource: "energy", amount: 10, priority: 2 },
-      { key: "low", resource: "energy", amount: 10, priority: 1 },
-    ];
-    promoteAged(reqs, registry as never, 200, 150);
-    expect(reqs.find(r => r.key === "p3")!.priority).toBe(2);
-    expect(reqs.find(r => r.key === "low")!.priority).toBe(1); // P1 不老化
-    promoteAged(reqs, registry as never, 210, 150);
-    expect(reqs.find(r => r.key === "p3")!.priority).toBe(2); // 一次性，不连升
   });
 });

@@ -1,5 +1,6 @@
 import type { RoomSnapshot } from "../../kernel/contracts";
 import type { CorridorPathCacheEntry } from "../../kernel/global-cache";
+import { CONFIG } from "../../config";
 
 /**
  * 【D-2 修复】走廊路路径缓存接口 — domain 层不再直读 globalCache。
@@ -33,9 +34,8 @@ export interface CorridorRoadOptions {
   readonly maxRoadsPerCycle: number;
 }
 
-export const DEFAULT_CORRIDOR_OPTIONS: CorridorRoadOptions = {
-  maxRoadsPerCycle: 12,
-};
+/** 生产默认值 — 唯一来源是 {@link CONFIG.layout.corridor}（类型化投影）。 */
+export const DEFAULT_CORRIDOR_OPTIONS: CorridorRoadOptions = CONFIG.layout.corridor;
 
 function isSourceContainer(c: StructureContainer, snapshot: RoomSnapshot): boolean {
   return snapshot.sources.some(

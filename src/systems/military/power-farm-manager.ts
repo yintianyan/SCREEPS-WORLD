@@ -60,14 +60,16 @@ const NATURAL_DEATH_TTL = 300;
  */
 const REVIVE_MIN_TTL = 300;
 
-/** 孵化中/数据缺失时的寿命兜底（标准 creep 寿命）。 */
-const DEFAULT_CREEP_LIFETIME = 1500;
+/**
+ * creep 寿命（引擎 CREEP_LIFE_TIME=1500；highway 无 renew，战斗编队无法续命）。
+ * 引擎事实而非运行策略 —— 不进 CONFIG；本文件曾重复定义 DEFAULT_CREEP_LIFETIME
+ * 与 CREEP_LIFETIME_TICKS 两份同值常量、分别供不同路径使用，已合并为此单一命名常量
+ * （配置化重构盘点时的纯重复实现复核项）。
+ */
+const CREEP_LIFETIME_TICKS = 1500;
 
 /** CARRY 单部件容量（引擎常量 50；测试环境可能没有全局常量）。 */
 const CARRY_PER_PART = 50;
-
-/** creep 寿命（引擎 CREEP_LIFE_TIME=1500；highway 无 renew，战斗编队无法续命）。 */
-const CREEP_LIFETIME_TICKS = 1500;
 
 /** 至少一座合法反应三元组，才具备本地补 boost 的能力。 */
 function hasReactionLabTrio(snapshot: RoomSnapshot | undefined): boolean {
@@ -848,7 +850,7 @@ function maintainSquad(
   })) {
     const creep = Game.creeps[e.name];
     if (!creep || creep.memory.recycle === true) continue;
-    currentRoster[e.name] = creep.ticksToLive ?? DEFAULT_CREEP_LIFETIME;
+    currentRoster[e.name] = creep.ticksToLive ?? CREEP_LIFETIME_TICKS;
   }
 
   const firstObservation = mission.roster === undefined;

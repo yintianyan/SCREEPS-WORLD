@@ -1,5 +1,6 @@
 /** Logistics Planner — 帝国物流规划逻辑（由 logistics 系统内部门控调用） */
 import type { TickContext, RoomSnapshot } from "../../kernel/contracts";
+import { CONFIG } from "../../config";
 import { globalCache, type CreepRef } from "../../kernel/global-cache";
 import { planLogistics, type PlannerInput } from "../../domain/logistics/planner";
 import type { TransportPlan } from "../../domain/logistics/transport-plan";
@@ -347,8 +348,8 @@ function collectCapacityInputs(
  * 仅对有 terminal 或有远矿/跨房 Operation 的房间对建路由。
  */
 function refreshRouteCache(_snapshots: readonly RoomSnapshot[], tick: number): void {
-  // 清理过期路由（> 5000 tick 未使用）
-  const expired = routeCache.sweep(tick, 5000);
+  // 清理过期路由（TTL 与 agenda-manager 路由缓存共用 CONFIG.logistics.routeCacheTtl）
+  const expired = routeCache.sweep(tick, CONFIG.logistics.routeCacheTtl);
   if (expired.length > 0) {
     // 静默清理 — 低频运行不刷屏
   }

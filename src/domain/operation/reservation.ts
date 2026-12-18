@@ -1,9 +1,10 @@
 /** Source Reservation */
 
+import { CONFIG } from "../../config";
 import type { ResourceType } from "./agenda-item";
 
-/** 默认预留 TTL（tick）。500 tick ≈ 运输往返 + 安全余量。 */
-export const DEFAULT_RESERVATION_TTL = 500;
+/** 默认预留 TTL — 唯一来源 {@link CONFIG.agenda.reservationTtl}（生产消费：agenda-manager）。 */
+export const DEFAULT_RESERVATION_TTL = CONFIG.agenda.reservationTtl;
 
 /**
  * 单条预留记录。

@@ -1,5 +1,6 @@
 /** Expansion Risk Model */
 
+import { CONFIG } from "../../config";
 import type { ExpansionCandidateV2 } from "./candidate";
 import type { ExpansionCostEstimate } from "./cost-model";
 
@@ -48,20 +49,8 @@ export interface RiskOptions {
   };
 }
 
-export const DEFAULT_RISK_OPTIONS: RiskOptions = {
-  highThreshold: 0.6,
-  mediumThreshold: 0.35,
-  criticalThreshold: 0.8,
-  maxCostRatio: 0.3,
-  maxDistance: 3,
-  weights: {
-    economic: 0.25,
-    operational: 0.2,
-    distance: 0.2,
-    recovery: 0.15,
-    defense: 0.2,
-  },
-};
+/** 生产默认值 — 唯一来源是 {@link CONFIG.expansion.risk}（类型化投影）。 */
+export const DEFAULT_RISK_OPTIONS: RiskOptions = CONFIG.expansion.risk;
 
 /**
  * 评估扩张风险（纯函数）。

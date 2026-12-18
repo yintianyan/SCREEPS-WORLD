@@ -1,5 +1,6 @@
 /** Empire Economic Health */
 
+import { CONFIG } from "../../config";
 import type { EmpireResourceView } from "./resource-view";
 
 /**
@@ -50,14 +51,8 @@ export interface HealthOptions {
   healthyMinRiskBuffer: number;
 }
 
-export const DEFAULT_HEALTH_OPTIONS: HealthOptions = {
-  stableMinRiskBuffer: 500,
-  growingMinCoreRooms: 1,
-  growingMinSelfSufficiency: 0.5,
-  healthyMinCoreRooms: 2,
-  healthyMinSelfSufficiency: 0.7,
-  healthyMinRiskBuffer: 1000,
-};
+/** 生产默认值 — 唯一来源是 {@link CONFIG.strategy.economicHealth}（类型化投影）。 */
+export const DEFAULT_HEALTH_OPTIONS: HealthOptions = CONFIG.strategy.economicHealth;
 
 /**
  * 判定帝国经济健康度（纯函数）。

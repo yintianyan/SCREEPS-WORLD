@@ -1,5 +1,6 @@
 /** Expansion Pressure Model */
 
+import { CONFIG } from "../../config";
 import type { EmpireResourceView } from "../strategy/resource-view";
 import type { EmpireBudget } from "../strategy/budget";
 import type { RoomCapacityProfile } from "../economy/capacity-profile";
@@ -72,14 +73,8 @@ export interface PressureOptions {
   infraSaturated: number;
 }
 
-export const DEFAULT_PRESSURE_OPTIONS: PressureOptions = {
-  productionSaturated: 0.8,
-  storageSaturated: 0.85,
-  spawnSaturated: 0.8,
-  highThreshold: 0.6,
-  mediumThreshold: 0.35,
-  infraSaturated: 0.9,
-};
+/** 生产默认值 — 唯一来源是 {@link CONFIG.expansion.pressure}（类型化投影）。 */
+export const DEFAULT_PRESSURE_OPTIONS: PressureOptions = CONFIG.expansion.pressure;
 
 /**
  * 评估帝国扩张压力（纯函数）。

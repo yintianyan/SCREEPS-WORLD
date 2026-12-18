@@ -1,4 +1,5 @@
 import type { PostureTransitionPayload } from "../../kernel/event-log";
+import { CONFIG } from "../../config";
 /** 帝国姿态评估 — Strategy 层纯函数核心：把「何时扩张/收缩/备战」从各执行系统 */
 
 /** 单房间的战略输入摘要。 */
@@ -64,19 +65,13 @@ export interface PostureOptions {
   colonizeYoungestFloorRcl: number;
 }
 
-export const DEFAULT_POSTURE_OPTIONS: PostureOptions = {
-  threatWindow: 3000,
-  warPatience: 5000,
-  warExitPatienceTicks: 1000,
-  minDwell: 1000,
-  expandMinBucket: 7000,
-  expandMaxPressure: 0.4,
-  expandMaxCpuRatio: 0.6,
-  warMaxPressure: 0.4,
-  colonizeSponsorRcl: 7,
-  colonizeSponsorFloor: 8000,
-  colonizeYoungestFloorRcl: 5,
-};
+/**
+ * 生产默认值 — 唯一来源是 {@link CONFIG.posture}（逐字段核对：CONFIG.posture 已
+ * 覆盖 PostureOptions 全部 11 个字段且现值一致，本对象只是类型化投影，不再保存
+ * 生产值副本）。empire-strategy 的合并链（DEFAULT → CONFIG.posture → 环境基线 →
+ * strategyOverrides）语义不变 —— 前两层现已指向同一对象。
+ */
+export const DEFAULT_POSTURE_OPTIONS: PostureOptions = CONFIG.posture;
 
 /** 姿态评估输入。 */
 export interface PostureInput {

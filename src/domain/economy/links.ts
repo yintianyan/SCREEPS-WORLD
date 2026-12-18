@@ -362,18 +362,15 @@ export interface LinkRoleRanges {
 }
 
 /**
- * source/controller/spawn 取 2：source harvester 与 spawn keeper 都能在锚点旁找到可站格；
- * storage 取其上界 +1：link 槽位由引擎按 RCL 门控（5:2／6:3／7:4／8:6），而道路与 extension
- * 从 RCL1 就开始占地 —— 等 storage link 拿到槽位（RCL6+）时，storage 的 ≤2 邻域往往已被铺满。
- * 线上实证：W8N3 的 storage (21,15) 的 24 格邻域全是 extension/road/lab ⇒ `linkStorage:1`
- * 成了永久不可满足缺口，并把布局规划器钉在 gap-force 慢速重试上。放到 3 格即可满足
- * （(22,18)／(24,18) 空闲且不密封），代价只是 hauler 多走两格。
+ * link 角色锚定半径 fallback — 数值来源是 {@link CONFIG.economy.link}
+ * （anchorRange/storageAnchorRange/spawnAnchorRange），不再保存第二份 2/3/2/2。
+ * 校准依据（storage 为何放宽到 3）见 CONFIG.economy.link.storageAnchorRange 注释。
  */
 export const DEFAULT_LINK_ROLE_RANGES: LinkRoleRanges = {
-  source: 2,
-  controller: 2,
-  storage: 3,
-  spawn: 2,
+  source: CONFIG.economy.link.anchorRange,
+  controller: CONFIG.economy.link.anchorRange,
+  storage: CONFIG.economy.link.storageAnchorRange,
+  spawn: CONFIG.economy.link.spawnAnchorRange,
 };
 
 /** 由 CONFIG.economy.link 形状解析角色半径 —— 唯一映射点，调用方不得自行拼装。 */

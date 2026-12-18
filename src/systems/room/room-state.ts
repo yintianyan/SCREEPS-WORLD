@@ -251,7 +251,7 @@ export const roomStateSystem: System = {
       }
 
       // 2.7 storageDrainRate — 跨 tick storage 净流出率（E/tick），负值 = 流失。
-      // 符号语义对齐 PhaseInput.storageDrainRate 与 DEFAULT_PHASE_OPTIONS.storageDrainThreshold=-2。
+      // 符号语义对齐 PhaseInput.storageDrainRate（流失为负）。
       const currentStorageEnergy = snapshot.storage
         ? snapshot.storage.store.getUsedCapacity(RESOURCE_ENERGY)
         : 0;
@@ -290,6 +290,9 @@ export const roomStateSystem: System = {
             : undefined,
         },
         prevPhase,
+        // 生产默认值显式来自 CONFIG（治理要求：参数存在于配置但生产调用仍用域默认值
+        // 属于假配置化）；单测注入路径不受影响。
+        CONFIG.economy.phase,
       );
 
       // 4. 持久化相位状态（供下一 tick 迟滞计算）。

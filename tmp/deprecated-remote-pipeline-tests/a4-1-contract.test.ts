@@ -35,20 +35,12 @@ import {
 } from "../../../src/domain/remote/economic-accounting";
 import { calculateROI, isPositiveROI, isNegativeROI } from "../../../src/domain/remote/roi";
 import {
-  computeBudgetStatus,
-  isBudgetOverrun,
-  isBudgetNearOverrun,
-  allocateBudget,
-  DEFAULT_BUDGET_POLICY,
-} from "../../../src/domain/remote/operation-budget";
-import {
   computePerHaulerThroughput,
   computeHaulerSizing,
   validateTransportCapacity,
 } from "../../../src/domain/remote/staffing";
 import { createOpportunity } from "../../../src/domain/remote/remote-opportunity";
 import { createRemoteSource, makeRemoteSourceId } from "../../../src/domain/remote/remote-source";
-import { assessRemoteValue } from "../../../src/domain/remote/remote-value";
 
 // ─── Opportunity Execution Gate ────────────────
 
@@ -272,38 +264,6 @@ describe("ROI", () => {
   });
 });
 
-// ─── Budget ───────────────────────────────────
-
-describe("Operation Budget", () => {
-  it("should detect budget exhaustion", () => {
-    const status = computeBudgetStatus(5000, 5000);
-    expect(status.exhausted).toBe(true);
-    expect(status.remaining).toBe(0);
-  });
-
-  it("should detect low budget", () => {
-    const status = computeBudgetStatus(5000, 4600);
-    expect(status.low).toBe(true); // remaining=400 < minRemaining=500
-  });
-
-  it("should detect budget overrun", () => {
-    expect(isBudgetOverrun(5000, 5500)).toBe(true);
-    expect(isBudgetOverrun(5000, 4000)).toBe(false);
-  });
-
-  it("should detect near overrun", () => {
-    expect(isBudgetNearOverrun(5000, 4500, 0.9)).toBe(true);
-    expect(isBudgetNearOverrun(5000, 4000, 0.9)).toBe(false);
-  });
-
-  it("should allocate budget based on source/yield/risk", () => {
-    const budget = allocateBudget(2, 10, 1, DEFAULT_BUDGET_POLICY);
-    expect(budget).toBeGreaterThan(0);
-    // 2 sources × 5000 × 1.2 (high yield) × 0.9 (risk 1) = 10800
-    expect(budget).toBe(10800);
-  });
-});
-
 // ─── Idempotency ──────────────────────────────
 
 describe("Idempotency", () => {
@@ -416,7 +376,19 @@ function createTestOpportunity() {
     status: "available",
     tick: 1000,
   });
-  const value = assessRemoteValue(source);
+  // 价值明细内联构造（assessRemoteValue 已随 RemoteOpportunity 管线退役删除）；
+  // 字段值只需满足 createOpportunity 的形状合同，不参与其状态机判定。
+  const value = {
+    sourceId: source.id,
+    targetRoom: source.targetRoom,
+    expectedYield: source.expectedYield,
+    transportCost: 0.15,
+    riskCost: 0.5,
+    infrastructureCost: 0.5,
+    netValue: source.expectedYield - 1.15,
+    grade: "premium" as const,
+    worthInvesting: true,
+  };
   return createOpportunity({ source, value, tick: 1000, validityTicks: 1000 });
 }
 

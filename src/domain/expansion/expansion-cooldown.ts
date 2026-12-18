@@ -1,5 +1,7 @@
 /** Expansion Cooldown & Rate Limit */
 
+import { CONFIG } from "../../config";
+
 /** Cooldown 配置。 */
 export interface CooldownConfig {
   /** 扩张完成后到下一次允许扩张的冷却 tick 数。 */
@@ -8,11 +10,8 @@ export interface CooldownConfig {
   maxConcurrentExpansions: number;
 }
 
-/** 默认配置。 */
-export const DEFAULT_COOLDOWN_CONFIG: CooldownConfig = {
-  cooldownTicks: 10000,
-  maxConcurrentExpansions: 1,
-};
+/** 生产默认值 — 唯一来源是 {@link CONFIG.expansion.cooldown}（类型化投影）。 */
+export const DEFAULT_COOLDOWN_CONFIG: CooldownConfig = CONFIG.expansion.cooldown;
 
 /** Cooldown 评估输入。 */
 export interface CooldownInput {

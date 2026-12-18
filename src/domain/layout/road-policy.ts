@@ -1,3 +1,4 @@
+import { CONFIG } from "../../config";
 import type { RoomSnapshot } from "../../kernel/contracts";
 
 export interface RoadCandidate {
@@ -18,13 +19,11 @@ export interface RoadPolicyOptions {
   maxDistanceToEndpoints: number;
 }
 
-export const DEFAULT_ROAD_OPTIONS: RoadPolicyOptions = {
-  // 修复：旧值 10 对 RCL2-3 太严（2 个 hauler 时每格每窗口仅 ~3-6 次通行），
-  // 早期最该修路时修不出路；降到 5，双窗口要求保留（防瞬时尖峰误判）。
-  minTraffic: 5,
-  maxCandidates: 5,
-  maxDistanceToEndpoints: 10,
-};
+/**
+ * 生产默认值 — 唯一来源是 {@link CONFIG.layout.road}（类型化投影）。
+ * minTraffic 的取值来由（旧 10 对 RCL2-3 太严 → 5）见 CONFIG.layout.road 注释。
+ */
+export const DEFAULT_ROAD_OPTIONS: RoadPolicyOptions = CONFIG.layout.road;
 
 /**
  * RCL 分档最小通行阈值表。

@@ -8,39 +8,12 @@ import {
   type Compound,
 } from "./types";
 
-/** 默认 boost 策略：RCL6+ 启用，优先 upgrader。 */
-export const DEFAULT_BOOST_POLICY: BoostPolicy = {
-  roleBoosts: {
-    // 化合物线路与 types.ts BOOST_EFFECTS 对齐：GH=upgrade、UO=harvest、
-    // LH=build/repair、UH=attack（勿混），倍率为 X 系 T3 最高档。
-    upgrader: "XGH2O", // upgradeController ×2
-    harvester: "XUHO2", // harvest ×7
-    builder: "XLH2O", // build/repair ×2
-    // defender 是威胁期短窗口角色，boost 属即时战力。
-    defender: "XUH2O", // attack ×4
-    // war 编队（boost 战前强化链）：attacker 顶塔 DPS、healer 治疗翻倍 —
-    // X 系 T3 是编队战力的数量级提升，无 boost 的编队在塔下即送。
-    attacker: "XUH2O", // attack ×4
-    healer: "XLHO2", // heal ×4
-    // rangedAttacker kiting 编队：rangedAttack ×3，远程压制。
-    rangedAttacker: "XKHO2", // rangedAttack ×3
-    // dismantler 拆迁编队：dismantle ×4，快速拆墙。
-    dismantler: "XZH2O", // dismantle ×4
-  },
-  // 降级 boost 链：T3 库存不足时按序降级到 T2/T1。
-  // 降级 boost 远好于零 boost：T2 upgrade ×1.8 vs 无 boost ×1.0。
-  // 降级只用于经济角色（upgrader/harvester/builder）—
-  // 战斗角色（attacker/healer/defender/rangedAttacker/dismantler）
-  // 不降级：T2 战斗 boost 倍率不足以在塔下存活，裸攻止损链兜底更安全。
-  fallbackBoosts: {
-    upgrader: ["GH2O", "GH"], // T2 → T1
-    harvester: ["UHO2", "UO"], // T2 → T1
-    builder: ["LH2O", "LH"], // T2 → T1
-  },
-  minRcl: 6,
-  // 保留量从 CONFIG 读取（默认 100），调优/私服环境可单独调整而不改代码。
-  reserveAmount: CONFIG.boost.reserveAmount,
-};
+/**
+ * 生产默认值 — 唯一来源是 {@link CONFIG.boost.policy}（完整 BoostPolicy 形状的
+ * 类型化投影，不再保存生产值副本）。化合物值域由 Compound 类型在 CONFIG 处校验；
+ * 单测仍经 policy 参数注入覆盖值。
+ */
+export const DEFAULT_BOOST_POLICY: BoostPolicy = CONFIG.boost.policy;
 
 /** 角色 boost 优先级（越高越先执行）。 */
 const ROLE_BOOST_PRIORITY: Readonly<Record<string, number>> = {

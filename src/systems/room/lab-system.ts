@@ -14,7 +14,6 @@ import {
   evaluateBoostRequests,
   decideCombatReactionTarget,
   decidePbReactionTarget,
-  DEFAULT_BOOST_POLICY,
 } from "../../domain/industry/boost";
 import { computeBoostSurplus } from "../../domain/industry/boost-stockpile";
 import {
@@ -386,7 +385,8 @@ export const labSystem: System = {
             })),
           snapshot.rcl,
           idleInventory,
-          DEFAULT_BOOST_POLICY,
+          // 生产默认值显式来自 CONFIG（治理：boost 策略可追溯消费端）。
+          CONFIG.boost.policy,
           warPlan?.phase === "build" || pbBoostHold,
         );
 
@@ -547,7 +547,7 @@ export const labSystem: System = {
         creepSummaries,
         snapshot.rcl,
         inventory,
-        DEFAULT_BOOST_POLICY,
+        CONFIG.boost.policy,
         warPlan?.phase === "build" || pbBoostHold,
       );
 

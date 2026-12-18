@@ -1,5 +1,6 @@
 /** Candidate Ranking */
 
+import { CONFIG } from "../../config";
 import type { ExpansionCandidateV2 } from "./candidate";
 
 /** 排序后的候选条目（附带排名和理由）。 */
@@ -22,12 +23,8 @@ export interface RankingOptions {
   freshnessWeight: number;
 }
 
-export const DEFAULT_RANKING_OPTIONS: RankingOptions = {
-  maxPoolSize: 10,
-  distanceWeight: 0.2,
-  sourceWeight: 0.3,
-  freshnessWeight: 0.1,
-};
+/** 生产默认值 — 唯一来源是 {@link CONFIG.expansion.ranking}（类型化投影）。 */
+export const DEFAULT_RANKING_OPTIONS: RankingOptions = CONFIG.expansion.ranking;
 
 /**
  * 对已评分候选房进行排序（纯函数）。

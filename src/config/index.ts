@@ -1,4 +1,5 @@
 import type { CpuTier, Priority } from "../kernel/contracts";
+import type { Compound } from "../domain/industry/types";
 
 /**
  * 根据 RCL 返回 wall/rampart 的目标维护血量（约束 G-DF-08）。
@@ -27,18 +28,32 @@ export function getWallTargetHits(
   return Math.min(scaled * CONFIG.defense.siegeWallMultiplier, 300_000_000);
 }
 
+/**
+ * phase / waterlines / roles 共享的能量与编制源（单源约束）。
+ * 提取为模块常量的原因：CONFIG 字面量内部无法引用 CONFIG 自身（TDZ），
+ * 而 `CONFIG.economy.phase.investmentReserveFloor` 等字段按设计必须与
+ * `waterlines.sprintStorage` / `sustainedStorage` / `roles.harvester.minCount`
+ * 保持同一来源 —— 三个消费点引用同一常量，改一处即全链同步。
+ */
+const SPRINT_STORAGE_ENERGY = 50000;
+const SUSTAINED_STORAGE_ENERGY = 10000;
+const HARVESTER_MIN_STAFFING = 2;
+/** 拓荒编队规模：实际孵化（expansion/state-machine）与成本估算（expansion.costModel）共源。 */
+const PIONEER_WORKER_COUNT = 2;
+const PIONEER_BUILDER_COUNT = 2;
+
 export const CONFIG = {
   memory: {
     schemaVersion: 49,
     /** 数据族 TTL 表：每族 {maxAge, sweepPolicy}。
-     * sweepPolicy: "ring"（定长环自动截断）| "hook"（由既有清理钩子执行）| "planned"（消费者落地前占位）。
-     * 本表 v1 为治理登记：ring/hook 两类由既有机制兑现，"planned" 行不产生行为。 */
+     * sweepPolicy: "ring"（定长环自动截断，容量 = maxAge ÷ 采样间隔，segment-store 推导）| "hook"（由既有清理钩子执行）。
+     * maxAge 是观察窗口时长的**源**：ring 行的环容量由此推导（单一来源，不手工维护两套数值）。
+     * hook 行的 maxAge 语义 = 该族的清理/轮换周期，钩子直接读值。 */
     ttl: {
       telemetryRing: { maxAge: 3000, sweepPolicy: "ring" },
       economyRing: { maxAge: 10000, sweepPolicy: "ring" },
       eventLogRing: { maxAge: 5000, sweepPolicy: "ring" },
-      skipReasons: { maxAge: 1, sweepPolicy: "hook" },
-      deadCreepPathCache: { maxAge: 100, sweepPolicy: "hook" },
+      skipReasons: { maxAge: 500, sweepPolicy: "hook" },
     } as Record<string, { maxAge: number; sweepPolicy: "ring" | "hook" | "planned" }>,
     /** segment 配额表：id 唯一、≤10 active。
      * segment-store 消费本表 id；新增段必须在此登记并保持 ≤10。 */
@@ -78,12 +93,16 @@ export const CONFIG = {
   logistics: {
     /** 请求 TTL（tick）：到期未被认领完成 → 出池 + RequestExpired 回执。 */
     requestTtlTicks: 300,
-    /** 饥饿老化提级门槛（tick，仅 P≥2 请求适用）。 */
-    promoteAfterTicks: 150,
     /** 塔饥渴阈值（能量）：任一塔低于此值 → 收集请求整体提级 P0。 */
     towerStarveThreshold: 200,
     /** L2 池收缩门槛：风险缓冲（tick）低于此值 → 只保 P0/P1 请求。 */
     shrinkRiskBufferTicks: 400,
+    /**
+     * 路由缓存 TTL（tick）— 唯一来源，双消费方：
+     * agenda-manager 的路径缓存失效窗 与 logistics-planner 的 RouteCache.sweep。
+     * 两处曾各自内联 5000（"看起来一致但没有推导关系"），改同一字段防单侧改值漂移。
+     */
+    routeCacheTtl: 5000,
   },
 
   telemetry: {
@@ -93,8 +112,8 @@ export const CONFIG = {
     economySampleInterval: 50,
     /** 人口普查间隔（tick）。100 tick 一次，仅保留最新快照。 */
     populationInterval: 100,
-    /** 差分事件检测间隔（tick）。与 cpuSampleInterval 对齐。 */
-    eventDetectionInterval: 10,
+    /** 差分事件检测随 telemetry-collector 同节拍运行（注册 interval = cpuSampleInterval），
+     * 不设独立间隔字段 —— 旧 eventDetectionInterval 曾是无消费者的幻影登记。 */
   },
 
   tuning: {
@@ -488,6 +507,56 @@ export const CONFIG = {
       /** 候选位置到高价值端点（source/spawn/storage/controller）的最大曼哈顿距离。 */
       maxDistanceToEndpoints: 10,
     },
+    /** 锚点评分权重 — 唯一生产默认值来源（类型契约见 anchor-selection.ts 的 DEFAULT_WEIGHTS 投影）。
+     * 语义：地形平坦度最重要（openness 正权），blockedCells 强惩罚；source/controller 距离为负权（越近越好）。 */
+    anchorWeights: {
+      /** 核心 5×5 开放度权重（Distance Transform 值）。 */
+      openness: 5,
+      /** 到所有 source 平均距离权重（负 = 越近越好）。 */
+      sourceDist: -2,
+      /** 到 controller 距离权重（负 = 越近越好）。 */
+      controllerDist: -1.5,
+      /** 到最近出口距离权重（正 = 越远越安全）。 */
+      exitDistance: 2,
+      /** 核心 7×7 内被阻挡格数权重（强惩罚）。 */
+      blockedCells: -3,
+      /** 到 mineral 距离权重。 */
+      mineralDist: -0.5,
+    },
+    /** 走廊路规划参数。 */
+    corridor: {
+      /** 单次规划最多入队的道路格数 — 分段铺设，避免一次性占用过多 builder 拖慢 RCL 冲刺。 */
+      maxRoadsPerCycle: 12,
+    },
+    /** 约束推导放置算法参数。 */
+    placer: {
+      /** 核心区域搜索半径（与 compact-core-v2 的 ±6 外环对齐）。 */
+      maxRadius: 7,
+      /** 最低开放度门槛（确保结构周围有走道）。 */
+      minOpenness: 2,
+      /**
+       * 密封守卫容忍度：type → 允许「正交全堵但斜向可达」的容忍格数。
+       * extension 容忍 1：破碎房最后几格正交常被占满、斜向仍可站（transfer 射程 1
+       * 含对角），严格正交守卫下 RCL7/8 批次永远放不下 → 静默缺建（W7N3 实证 ext 41/60）。
+       */
+      sealTolerance: {
+        // "extension" === STRUCTURE_EXTENSION（引擎常量是字符串字面量）；
+        // 不用计算属性引用全局常量 —— vitest node 环境无 Screeps 运行时全局。
+        extension: 1,
+      } as Readonly<Record<string, number>>,
+    },
+    /** 动态防御工事生成参数（task-factory 扇区防御线；消费方 defense-planner）。
+     * 归 layout 而非 defense 的原因：这是布局生成参数（往哪放、放多少），不是运行时防御策略。 */
+    defense: {
+      /** 开始建造防御工事的最低 RCL。RCL3 =「刚有 Tower 但无 rampart」的最脆弱窗口期。 */
+      minRcl: 3,
+      /** 防御线半径 — 核心向外第几格放置 rampart 线（越大 = 敌人越早被拦截）。 */
+      defenseRadius: 7,
+      /** 每条防御线的 rampart 数量（垂直于出口方向排列）。5 格形成连续封锁面（旧 3 格宽出口可绕行）。 */
+      lineLength: 5,
+      /** 单次规划最多生成的防御线数。2 条线提供纵深，首线被破后第二线为 tower 争取输出窗口。 */
+      maxLinesPerCycle: 2,
+    },
   },
 
   assignment: {
@@ -535,8 +604,6 @@ export const CONFIG = {
      * 与 distributor 的 fillTarget 折算均按此标定；实际运力更大时头数折减、更小时
      * 扩编 — 消除「body 随容量长大而配额公式不变」的头数浪费。 */
     referenceCarryCapacity: 300,
-    /** builder 允许工作前的最低能量盈余。 */
-    buildEnergySurplus: 200,
     /** 触发紧急升级的控制器 ticksToDowngrade 阈值（迟滞进入阈值）。 */
     controllerDowngradeThreshold: 10000,
     /** controllerDowngradeRisk 迟滞退出阈值 —— ticksToDowngrade 回升到此值以上才退出风险状态。
@@ -597,8 +664,9 @@ export const CONFIG = {
      * 语义会漂移（distributorTiers 与 GCL 门禁都踩过）；比例刻度以引擎总容量为归一基准。
      */
     waterlines: {
-      /** storage 能量 ≥ 此值且 pressure ≤ 0.3 时进入升级冲刺（燃烧库存换 RCL 复利）。 */
-      sprintStorage: 50000,
+      /** storage 能量 ≥ 此值且 pressure ≤ 0.3 时进入升级冲刺（燃烧库存换 RCL 复利）。
+       * 与 economy.phase.investmentReserveFloor 共源（SPRINT_STORAGE_ENERGY）。 */
+      sprintStorage: SPRINT_STORAGE_ENERGY,
       /** richStorage 闩锁的恢复水位。低于 sprintStorage 停升级/工业，
        *  必须回到此值才恢复，避免 50K 阈值每 tick 穿越的振荡。 */
       richStorageResume: 100000,
@@ -622,8 +690,9 @@ export const CONFIG = {
        * RCL8 仍保留 sprintStorage(50K) 停 / labResumeStorage(55K) 复的回差。
        */
       labResumeStorage: 55000,
-      /** storage 能量 ≥ 此值时维持大 body 满功率升级（≈ 盈余全喂 controller）。 */
-      sustainedStorage: 10000,
+      /** storage 能量 ≥ 此值时维持大 body 满功率升级（≈ 盈余全喂 controller）。
+       * 与 economy.phase.bankruptReserveFloor 共源（SUSTAINED_STORAGE_ENERGY）。 */
+      sustainedStorage: SUSTAINED_STORAGE_ENERGY,
       /**
        * 深贫困地板：storage 低于此值时，远矿编制连替换与一次性军事投资（coreClearer）
        * 也停 —— 维持成本会把 storage 继续往下拉（2026-10-24 现场：2,886 storage 时
@@ -647,6 +716,67 @@ export const CONFIG = {
       upgradeEnergyFloor: 300,
       /** upgrader 允许工作前的最低 storage 能量（RCL4+）。 */
       upgradeEnergyFloorStorage: 1000,
+    },
+    /**
+     * 殖民相位（ColonyPhase）评估参数 — 唯一生产默认值来源。
+     * 类型契约由 domain/economy/phase.ts 的 `DEFAULT_PHASE_OPTIONS: PhaseOptions = CONFIG.economy.phase`
+     * 静态校验（缺字段/类型不符即编译失败）；字段单位与迟滞语义的详细标定理由
+     * 见 PhaseOptions 接口注释，此处仅保留单位/语义摘要。
+     */
+    phase: {
+      // ── 偿付维度（drainScore，0..100 分）──
+      /** 赤字分数 ≥ 此值进入 crisis（分）。 */
+      drainEnterScore: 150,
+      /** 带内赤字分数降到此值退出 crisis 进入 recovery（分）。 */
+      drainExitScore: 30,
+      /** recovery 分数降到此值彻底脱离危机带（分）。 */
+      recoveryClearScore: 5,
+      /** 流量口径：每累积多少净流失能量记 1 分（E/分）。 */
+      drainEnergyPerPoint: 3,
+      /** 盈余侧消分效力倍数（无量纲，沿用次数计时代 40/15 的非对称比）。 */
+      recoveryBias: 40 / 15,
+      /** 单 tick 积分上限（分）— 单次异常大脉冲不得独自推进危机带。 */
+      drainStepCap: 60,
+      /** 偿付赤字计分门槛：spendableRatio 低于此值时储备下降才累加 drainScore（0..1）。 */
+      drainSpendableFloor: 0.5,
+      /** 绝对可支付豁免线（E）：总储备 ≥ 此值时储备下降不计赤字。共源 waterlines.sprintStorage。 */
+      investmentReserveFloor: SPRINT_STORAGE_ENERGY,
+      /** 危机带最短驻留评估次数（次；room-state 每 tick 评估一次 → 等效 tick）。 */
+      minBandTicks: 100,
+      /** 连续静止多少 tick 后开始慢消分（tick，0=关闭该出口通道）。 */
+      idleDecayTicks: 200,
+      /** 超过 idleDecayTicks 的静止后每 tick 消解分数（分/tick）。 */
+      idleRecoveryStep: 0.5,
+      // ── 流动性维度（liquidityScore，0..100 分）──
+      /** 流动性陷阱阈值：spendableRatio 低于此视为 spawn 破产（0..1）。 */
+      liquiditySpendableRatio: 0.15,
+      /** 流动性陷阱阈值：frozenRatio 高于此视为能量积压（0..1）。 */
+      liquidityFrozenRatio: 0.8,
+      /** 陷阱成立时每次评估的分数增量（分）。 */
+      liquidityStep: 15,
+      /** 恢复时每次评估的分数减量（分，> liquidityStep 非对称防振荡）。 */
+      liquidityRecoveryStep: 50,
+      /** 陷阱需连续成立多少次评估才开始计分（次，0=关闭驻留要求）。 */
+      liquidityEnterTicks: 50,
+      // ── 绝对水位兜底（不进分数体系）──
+      /** 绝对破产兜底线（E，仅房内有 storage 时生效）：储备低于此值直接判 crisis。共源 waterlines.sustainedStorage。 */
+      bankruptReserveFloor: SUSTAINED_STORAGE_ENERGY,
+      /** 破产线 Schmitt 边距：带内退出水位 = floor × 此值（无量纲）。 */
+      bankruptExitMargin: 1.5,
+      // ── srcRatio 强制 crisis 通道（采集塌方失明）──
+      /** srcRatio 强制危机通道的填充率阈值（0..1）。 */
+      srcRatioTrap: 0.9,
+      /** 双条件持续多少次评估后强制 crisis（次）。 */
+      srcStallEnterTicks: 50,
+      /** srcRatio 高位期间 storage 累积净流失触发阈值（E）。 */
+      storageDrainAccumThreshold: 1000,
+      /** forceCrisis 满仓豁免阈值：storageRatio 超过此值不触发（0..1）。 */
+      forceCrisisStorageHigh: 0.8,
+      // ── 欠员 → bootstrap 通道 ──
+      /** 欠员判据的最低采集编制（人数）。共源 roles.harvester.minCount。 */
+      harvesterMinStaffing: HARVESTER_MIN_STAFFING,
+      /** 欠员需连续成立多少个评估周期才判 bootstrap（次，一断即归零）。 */
+      bootstrapEnterTicks: 20,
     },
     /** 能量危机检测与响应参数。 */
     crisis: {
@@ -703,6 +833,14 @@ export const CONFIG = {
     },
     /** Link 传输参数。 */
     link: {
+      /**
+       * 单次发送容量口径（能量）：flow-planner 的持续发送容量模型
+       * （linkSendCapacity = capacity / (距离+1)）使用。引擎单次发送量由发送方
+       * 自定，此处是规划器的容量假设；与 economy.link 其余字段同一参数对象。
+       */
+      capacity: 800,
+      /** link 链路每跳损耗比例（0..1，引擎固定 3%，规划器按 (1-loss)^hops 折算送达率）。 */
+      lossRatio: 0.03,
       /** source link 发起传输的最小能量阈值（攒够再发，避免小额传输占冷却致 source link 溢出）。
        * Phase 1：400 → 300。W8N3 两个 source link 实测停在 300，低于 400 永不发；
        * 对 300 能量 + 3% 损耗 + cooldown=距离（22/23）仍是正收益，且能补 ~20 e/t 给 controller link。 */
@@ -803,6 +941,28 @@ export const CONFIG = {
       /** 谨慎→危机的区间宽度（score midpoint..midpoint+range 映射 pressure 0.5..1.0）。 */
       range: 60,
     },
+    /** 资源健康度评估参数 — 唯一生产默认值来源（类型契约见 resource-health.ts 投影）。 */
+    resourceHealth: {
+      /** STABLE 档的最低覆盖倍数（储备 / 消耗速率）。 */
+      stableCoverageRatio: 1.0,
+      /** HEALTHY 档的最低覆盖倍数。 */
+      healthyCoverageRatio: 2.0,
+      /** DEFICIT 判定的绝对储备地板（能量/单位数）。 */
+      deficitAbsoluteThreshold: 100,
+      /** 资源净速率 EMA 平滑系数（每窗更新）。 */
+      rateAlpha: 0.15,
+    },
+    /** 瓶颈评分参数（三维权重合计 1.0）。 */
+    bottleneck: {
+      /** 危机乘数（分数放大系数，突出最紧缺资源）。 */
+      criticalMultiplier: 1.5,
+      /** 缺口维度权重。 */
+      deficitWeight: 0.4,
+      /** 产能差距维度权重。 */
+      productionGapWeight: 0.3,
+      /** 健康度维度权重。 */
+      healthWeight: 0.3,
+    },
   },
 
   defense: {
@@ -883,7 +1043,9 @@ export const CONFIG = {
   },
 
   roles: {
-    harvester: { minCount: 2, maxCount: 4 },
+    // minCount 与 economy.phase.harvesterMinStaffing 共源（HARVESTER_MIN_STAFFING）—
+    // phase 的欠员判据与 spawn 侧编制下限脱钩会重新制造永久 bootstrap。
+    harvester: { minCount: HARVESTER_MIN_STAFFING, maxCount: 4 },
     hauler: { minCount: 2, maxCount: 6 },
     // 2026-11-08：3 → 4。W8N3 实测 50 个 extension（容量 5000）+ 2 spawn 的现金池
     // 长期只有 378–2209，大 body（upgrader 4200）请求反复 degradeGateClosed（累计 106k）。
@@ -956,10 +1118,8 @@ export const CONFIG = {
     targetFreshness: 1500,
     /** 目标 tower 数上限（含此值以下才可攻击；超过视为不可破，等待或换目标）。 */
     maxTowers: 3,
-    /** 攻击编队基数（无 tower 目标）。 */
-    squadBase: 3,
-    /** 目标有 tower 时每座 tower 追加的攻击者数。 */
-    squadPerTower: 2,
+    // 编队人数由 war-planning 唯一写者按能力推导（BIZ-9），不设 squadBase/squadPerTower
+    // 旧公式字段 —— 那两个是无消费者的影子配置。
     /** 治疗配比（heal-tank 编队）：每 N 个编制位（attacker+healer 合计口径）配
      * 1 个 healer，向上取整且至少 1 — 无奶的进攻编队在塔下即送。 */
     healerSquadRatio: 2,
@@ -1010,8 +1170,83 @@ export const CONFIG = {
     dailyStockpile: 300,
     /** 反应原料保留量：化合物库存低于「本值 + 单次强化用量(30)」时不发起 boost，
      * 避免把反应链最后的原料吃掉导致下一批反应断料。
-     * 从 DEFAULT_BOOST_POLICY 硬编码 100 提升为可调配置（行为值不变）。 */
+     * 与 boost.policy.reserveAmount 共源（BOOST_RESERVE_AMOUNT）——
+     * policy 是完整 BoostPolicy 形状，而 PB 编队闸门等消费点直接读本字段。 */
     reserveAmount: 100,
+    /**
+     * boost 决策策略 — 完整 BoostPolicy 形状，生产默认值唯一来源
+     * （类型契约见 domain/industry/boost.ts 的 DEFAULT_BOOST_POLICY 投影；
+     * 生产入口 lab-system 两处 evaluateBoostRequests 消费）。
+     * 化合物值域由 Compound 类型校验；反应配方表（BOOST_EFFECTS）是协议事实，
+     * 留在 domain/industry/types.ts，不在此复制。
+     */
+    policy: {
+      /** 角色 → 期望 boost 化合物。与 types.ts BOOST_EFFECTS 线路对齐：
+       * GH=upgrade、UO=harvest、LH=build/repair、UH=attack（勿混），倍率为 X 系 T3 最高档。 */
+      roleBoosts: {
+        upgrader: "XGH2O", // upgradeController ×2
+        harvester: "XUHO2", // harvest ×7
+        builder: "XLH2O", // build/repair ×2
+        // defender 是威胁期短窗口角色，boost 属即时战力。
+        defender: "XUH2O", // attack ×4
+        // war 编队（boost 战前强化链）：attacker 顶塔 DPS、healer 治疗翻倍 —
+        // X 系 T3 是编队战力的数量级提升，无 boost 的编队在塔下即送。
+        attacker: "XUH2O", // attack ×4
+        healer: "XLHO2", // heal ×4
+        // rangedAttacker kiting 编队：rangedAttack ×3，远程压制。
+        rangedAttacker: "XKHO2", // rangedAttack ×3
+        // dismantler 拆迁编队：dismantle ×4，快速拆墙。
+        dismantler: "XZH2O", // dismantle ×4
+      } as Readonly<Record<string, Compound>>,
+      /** 降级 boost 链：T3 库存不足时按序降级到 T2/T1。
+       * 降级 boost 远好于零 boost：T2 upgrade ×1.8 vs 无 boost ×1.0。
+       * 只列经济角色（upgrader/harvester/builder）— 战斗角色不降级：
+       * T2 战斗倍率不足以在塔下存活，裸攻止损链兜底更安全。 */
+      fallbackBoosts: {
+        upgrader: ["GH2O", "GH"], // T2 → T1
+        harvester: ["UHO2", "UO"], // T2 → T1
+        builder: ["LH2O", "LH"], // T2 → T1
+      } as Readonly<Record<string, readonly Compound[]>>,
+      /** 最低 RCL 才启用 boost（RCL6 = lab + 化合物链解锁）。 */
+      minRcl: 6,
+      /** 共源 BOOST_RESERVE_AMOUNT（见外层 reserveAmount 注释）。 */
+      reserveAmount: 100,
+    },
+  },
+
+  /**
+   * 情报域调度参数 — 唯一生产默认值来源。
+   * 覆盖三个消费方：intelligence（老化批）、room-observer（观察调度）、
+   * deposit-manager（deposit 情报老化）。各消费者的同名 TTL 语义不同，不跨域合并。
+   * 系统注册 interval（intelligence.PARENT_INTERVAL / deposit.DEPOSIT_SCAN_INTERVAL）
+   * 不在此表 —— 注册节律受 CONFIG.cpu.cadenceOverrides 治理，另入配置会造成双源。
+   */
+  intel: {
+    /** intelligence 老化批周期（tick）：写事件式采集每 interval 都跑，老化低频批处理。 */
+    agingInterval: 100,
+    /** room-observer 观察调度族。 */
+    observe: {
+      /** 邻居情报刷新间隔（tick）：房态/归属变化慢，50 tick 足够且零 CPU 压力。 */
+      scanInterval: 50,
+      /** Observer 视野请求间隔（tick）：每次挑一个最陈旧的邻房刷新。 */
+      observeInterval: 25,
+      /** intel 视野数据的陈旧阈值（tick）：超过则值得用 observer 刷新。 */
+      staleAfter: 2000,
+      /** observer 射程（线性距离，房数）。引擎上限 10，但实测 10 经常拿不到视野
+       * （lostVision），且 8 房外 deposit 通勤成本过高 —— 取 8，把观察预算留给可运营资源点。 */
+      range: 8,
+      /** 已知有 Deposit/Power Bank 的 highway 房刷新周期（tick）：资源点寿命约 5000，1500 足够。 */
+      resourceHighwayRefreshAge: 1500,
+      /** 空 highway 房的巡检周期（tick）：用于发现"后来新生成"的 Deposit/Power Bank。 */
+      emptyHighwayRefreshAge: 3000,
+      /** 视野失败后的冷却（tick）：避免反复挑中不存在的房，把观察窗口全耗在 lostVision 上。 */
+      lostVisionCooldown: 5000,
+    },
+    /** deposit 情报最大可信年龄（tick）：超过则不作为派工依据。 */
+    depositIntelMaxAgeTicks: 5000,
+    /** deposit 威胁房记忆 TTL（tick）：avoid-rooms 规避记忆的过期窗口。
+     * 与 powerFarm.threatMemoryTicks 同值不同义（deposit 采集规避 vs PB 行军路由），不合并。 */
+    depositThreatMemoryTicks: 50000,
   },
 
   debug: {
@@ -1215,9 +1450,10 @@ export const CONFIG = {
     interval: 100,
     /** sponsor 房最低 RCL — 经济未成熟不供养殖民行动。 */
     sponsorMinRcl: 5,
-    /** 拓荒编队规模：worker（采集/填充/升级）+ builder（建 spawn）。 */
-    pioneerWorkers: 2,
-    pioneerBuilders: 2,
+    /** 拓荒编队规模：worker（采集/填充/升级）+ builder（建 spawn）。
+     * 与 expansion.costModel.pioneerWorkerCount/pioneerBuilderCount 共源 —— 成本估算必须反映真实编队。 */
+    pioneerWorkers: PIONEER_WORKER_COUNT,
+    pioneerBuilders: PIONEER_BUILDER_COUNT,
     /** claim 阶段超时（claimer 寿命 600 + 通勤 + 重派余量）。 */
     claimTimeout: 6000,
     /** 拓荒阶段超时 — 到期仅停止编队补充，房间保留自治。 */
@@ -1244,6 +1480,181 @@ export const CONFIG = {
       relaxWindow: 6,
       /** 成功率 ≥ 此比例 → 黑名单 ×0.5（零成功 → ×1.5）。 */
       successRatioRelax: 2 / 3,
+    },
+    /**
+     * 扩张计划生命周期参数 — 生产默认值唯一来源。
+     * 类型契约由 domain/expansion/plan-lifecycle.ts 的
+     * `DEFAULT_LIFECYCLE_OPTIONS: LifecycleOptions = CONFIG.expansion.lifecycle` 静态校验。
+     * 单位均为 tick。
+     */
+    lifecycle: {
+      /** EVALUATED → READY 的最小就绪驻留（tick）。 */
+      upgradeTicks: 500,
+      /** 就绪条件丢失 → 降级回 EVALUATED 的容忍（tick，迟滞防抖）。 */
+      downgradeTicks: 200,
+      /** 作废计划的重立冷却（tick）— 挡「作废 → 立即重建」抖动。 */
+      rebuildCooldown: 10000,
+      /** 计划重评间隔（tick）。 */
+      reevalInterval: 500,
+      /** EVALUATED 滞留超此时长即作废（tick，释放名额）。 */
+      evaluatedStaleTicks: 50000,
+    },
+    /** 候选排序参数（权重均为无量纲系数）。 */
+    ranking: {
+      /** 排序后保留的候选池上限（个）。 */
+      maxPoolSize: 10,
+      /** 距离惩罚权重。 */
+      distanceWeight: 0.2,
+      /** source 数加成权重。 */
+      sourceWeight: 0.3,
+      /** 情报新鲜度加成权重。 */
+      freshnessWeight: 0.1,
+    },
+    /** 扩张风险五维评估参数（阈值均为 0..1 比例，maxDistance 为房间跳数）。 */
+    risk: {
+      /** 综合风险 ≥ 此值判 high（0..1）。 */
+      highThreshold: 0.6,
+      /** 综合风险 ≥ 此值判 medium（0..1）。 */
+      mediumThreshold: 0.35,
+      /** 综合风险 ≥ 此值判 critical（0..1）。 */
+      criticalThreshold: 0.8,
+      /** 总成本占帝国储备比例上限（0..1）。 */
+      maxCostRatio: 0.3,
+      /** 最大可接受距离（房间跳数）。 */
+      maxDistance: 3,
+      /** 五维权重（合计 1.0）：economic/operational/distance/recovery/defense。 */
+      weights: {
+        economic: 0.25,
+        operational: 0.2,
+        distance: 0.2,
+        recovery: 0.15,
+        defense: 0.2,
+      },
+    },
+    /** 扩张投资回收评估参数。 */
+    payback: {
+      /** 单 source 名义收入（E/tick）。 */
+      nominalIncomePerSource: 10,
+      /** 建设期假设效率（0..1）。 */
+      assumedEfficiency: 0.3,
+      /** 最大可接受回收周期（tick）。 */
+      maxPaybackTicks: 50000,
+      /** 最低 ROI 门槛（倍数）。 */
+      minRoi: 1.5,
+      /** 成熟期效率（0..1）。 */
+      matureEfficiency: 0.7,
+    },
+    /** 帝国扩张压力七维信号的饱和阈值（均为 0..1 利用率/比例）。 */
+    pressure: {
+      /** 产能利用率 ≥ 此值视为饱和（0..1）。 */
+      productionSaturated: 0.8,
+      /** storage 水位 ≥ 此值视为饱和（0..1）。 */
+      storageSaturated: 0.85,
+      /** spawn 利用率 ≥ 此值视为饱和（0..1）。 */
+      spawnSaturated: 0.8,
+      /** 压力 ≥ 此值判 HIGH（0..1）。 */
+      highThreshold: 0.6,
+      /** 压力 ≥ 此值判 MEDIUM（0..1）。 */
+      mediumThreshold: 0.35,
+      /** 基建余量利用率 ≥ 此值视为饱和（0..1）。 */
+      infraSaturated: 0.9,
+    },
+    /** 扩张冷却与并发上限。 */
+    cooldown: {
+      /** 上一次扩张完成后的最短冷却（tick）。 */
+      cooldownTicks: 10000,
+      /** 最大并发扩张数（个）。 */
+      maxConcurrentExpansions: 1,
+    },
+    /**
+     * 扩张候选地形门（选点前置硬否决）— 唯一数值来源。
+     * 「发现」（candidate.buildCandidate）、「重评」（candidate.revalidateCandidate）、
+     * 「执行前复核」（plan-adapter.isCandidateStillValid）三个环节共用同一门控函数
+     * terrainGateVetoReason —— 只统一数值而逻辑各写一份，会让"候选通过、计划一立就被
+     * 复核取消"这类漂移以新形态复发（plan-adapter 历史注释的原话）。
+     */
+    candidateGates: {
+      /** 自然墙占比上限（0..1）。2026-11-08 放宽 0.3→0.5：私服 W8N3 周边 10 个候选的
+       * 墙比集中在 0.32–0.49，0.3 会把 U/L/H/O 矿房全部挡死（原料扩张长期为 0）；
+       * 0.5 仍拒绝 0.62 的 Z 房，且布局可放率门继续兜底。 */
+      maxWallRatio: 0.5,
+      /** 最佳锚点到 controller 的最大曼哈顿距离。W38S58 实测反例：wallRatio 0.50、
+       * anchorToController 28 ⇒ 必须在立项前被拒。 */
+      maxAnchorToController: 25,
+      /** 最佳锚点评分下限（与 claim 后同一套 selectAnchors 评分）。 */
+      minBestAnchorScore: 0,
+      /** 回 claim 房遗留 spawn 到最佳锚点的最大距离：过远说明布局已被旧资产锚死，
+       * 新房会继承一条长通勤骨架（W38S58：spawn 28,28 vs controller 15,13 的教训）。 */
+      maxLeftoverSpawnToAnchor: 12,
+      /** 锚点周围模板格可放率下限（0..1）：<85% ⇒ 布局必然残缺（30% 墙的模拟缺口 ≤20%）。 */
+      minAnchorPlaceableRatio: 0.85,
+    },
+    /** 递进式扩张预算的储备比例（均相对帝国总能量，0..1）。 */
+    budget: {
+      /** 应急储备比例（不可触碰）。 */
+      emergencyRatio: 0.2,
+      /** 核心储备比例（在应急之上）。 */
+      coreRatio: 0.1,
+      /** 运营储备比例（survival+production+infrastructure 预算外追加）。 */
+      operationalRatio: 0.6,
+    },
+    /** 候选综合评分参数（w1-w8 权重合计 1.0，其余为 0..1 分值映射）。 */
+    scoring: {
+      /** w1: sourceValue 权重。 */
+      w1: 0.25,
+      /** w2: mineralValue 权重。 */
+      w2: 0.05,
+      /** w3: distanceScore 权重。 */
+      w3: 0.15,
+      /** w4: neighborSafety 权重。 */
+      w4: 0.15,
+      /** w5: rivalProximity 权重（减项）。 */
+      w5: 0.15,
+      /** w6: defensibility 权重。 */
+      w6: 0.1,
+      /** w7: layoutFitness 权重。 */
+      w7: 0.05,
+      /** w8: 地形适配权重（wallRatio + 锚点到 controller 距离）。 */
+      w8: 0.15,
+      /** center 房加成（4 源且必有 controller，0..1）。 */
+      centerBonus: 0.1,
+      /** 合格门槛（综合分 ≥ 此值为 QUALIFIED，0..1）。 */
+      qualificationThreshold: 0.5,
+      /** 2/3 source 房的基准价值。 */
+      twoSourceValue: 1.0,
+      /** 1 source 房的基准价值。 */
+      oneSourceValue: 0.5,
+      /** 直接邻居（1 跳）的距离分数。 */
+      distance1Score: 1.0,
+      /** 2 跳的距离分数。 */
+      distance2Score: 0.6,
+      /** 3 跳的距离分数。 */
+      distance3Score: 0.3,
+      /** 3 跳以上的距离分数。 */
+      distanceFarScore: 0.1,
+    },
+    /** 扩张成本估算模型参数（能量单位除注明外均为 E）。 */
+    costModel: {
+      /** Claimer body 成本（1 CLAIM + MOVE ≈ 650 E）。 */
+      claimerBodyCost: 650,
+      /** 单个拓荒 worker body 成本（3W3C3M = 600 E）。 */
+      pioneerWorkerBodyCost: 600,
+      /** 单个拓荒 builder body 成本（同 worker）。 */
+      pioneerBuilderBodyCost: 600,
+      /** 拓荒 worker 数量 — 共源 expansion.pioneerWorkers（成本估算跟随真实编队）。 */
+      pioneerWorkerCount: PIONEER_WORKER_COUNT,
+      /** 拓荒 builder 数量 — 共源 expansion.pioneerBuilders。 */
+      pioneerBuilderCount: PIONEER_BUILDER_COUNT,
+      /** Spawn 建造所需能量（E）。 */
+      spawnEnergyCost: 5000,
+      /** 基建结构初期估算成本（E，extensions+containers+roads 简化）。 */
+      infrastructureBase: 3000,
+      /** 自举期输血估算系数（E/tick/跳）。 */
+      bootstrapEnergyPerTickPerHop: 10,
+      /** 自举期估算时长（tick）。 */
+      bootstrapDuration: 5000,
+      /** 通勤损耗系数（E/跳/tick）。 */
+      travelLossPerHop: 5,
     },
   },
 
@@ -1496,6 +1907,13 @@ export const CONFIG = {
     rclPushMaxPressure: 0.3,
     /** 普通目标切换的最短驻留（防 rcl-push ↔ develop 抖动；紧急目标立即生效）。 */
     minDwell: 200,
+    /** 跨房调拨预留 TTL（tick）：到期未完成自动释放。500 ≈ 运输往返 + 安全余量。
+     * 消费：agenda-manager 的 createReservation / heartbeatReservation（经域默认参数）。 */
+    reservationTtl: 500,
+    /** Operation 默认超时（tick）：2000 ≈ 运输 + 验证 + 重试。 */
+    operationDeadline: 2000,
+    /** 终态 Operation 归档保留（tick）：终态保留此时长后清理。 */
+    terminalRetention: 1000,
   },
 
   /** 帝国姿态（单仲裁：empire-strategy 唯一裁决者）— 全部参数可调，避免写死常量。
@@ -1706,6 +2124,93 @@ export const CONFIG = {
     peakMinSamples: 30,
     /** 升档滞回窗口：均值与峰值都满足目标档位并持续该 tick 数才升档。 */
     upgradeWindowTicks: 300,
+  },
+
+  /** 帝国战略层评估参数 — 唯一生产默认值来源（类型契约见各域 DEFAULT_* 投影）。
+   * recovery-lifecycle 的重试上限表不在此（每值带独立业务理由，域常量 + 人工批复红线）。 */
+  strategy: {
+    /** 帝国预算分配比例（相对帝国总能量，合计 1.2 —— emergency+core+expansion 三重
+     * 储备与生产/基建/生存车道允许重叠扣减，见 domain/strategy/budget.ts 的分配顺序）。 */
+    budget: {
+      /** 应急储备比例（保命底线）。 */
+      emergencyReserveRatio: 0.2,
+      /** 核心储备比例。 */
+      coreReserveRatio: 0.1,
+      /** 扩张储备比例。 */
+      expansionReserveRatio: 0.15,
+      /** 生产车道比例。 */
+      productionRatio: 0.4,
+      /** 基建车道比例。 */
+      infrastructureRatio: 0.2,
+      /** 生存车道追加比例。 */
+      survivalExtraRatio: 0.15,
+    },
+    /** 安全边际评分参数（资源阈值 + 五维权重，合计 1.0）。 */
+    safetyMargin: {
+      /** 储备满线（能量）：达到即该维满分。 */
+      reserveFullMark: 1000,
+      /** 储备及格线（能量）：低于即 0 分。 */
+      reservePassMark: 200,
+      /** 产能满线（E/tick）。 */
+      productionFullMark: 10,
+      /** 自给率满线（0..1）。 */
+      selfSufficiencyFullMark: 0.7,
+      /** 产能维度权重。 */
+      weightProduction: 0.3,
+      /** 储备维度权重。 */
+      weightReserve: 0.2,
+      /** 健康维度权重。 */
+      weightHealth: 0.25,
+      /** 自给率维度权重。 */
+      weightSelfSufficiency: 0.15,
+      /** 人口维度权重。 */
+      weightPopulation: 0.1,
+    },
+    /** 帝国经济健康度分级阈值（critical/deficit 由固定判据派生，不在此）。 */
+    economicHealth: {
+      /** Stable 档最低风险缓冲（能量/tick 当量）。 */
+      stableMinRiskBuffer: 500,
+      /** Growing 档最低核心房数。 */
+      growingMinCoreRooms: 1,
+      /** Growing 档最低自给率（0..1）。 */
+      growingMinSelfSufficiency: 0.5,
+      /** Healthy 档最低核心房数。 */
+      healthyMinCoreRooms: 2,
+      /** Healthy 档最低自给率（0..1）。 */
+      healthyMinSelfSufficiency: 0.7,
+      /** Healthy 档最低风险缓冲（能量/tick 当量）。 */
+      healthyMinRiskBuffer: 1000,
+    },
+    /** 扩张就绪度门（G3-G14）。 */
+    readiness: {
+      /** READY 要求的最低帝国健康档。 */
+      minHealth: "growing",
+      /** STRONGLY_READY 要求的最低帝国健康档。 */
+      stronglyMinHealth: "healthy",
+      /** READY 要求的最低核心房数。 */
+      minCoreRooms: 1,
+      /** STRONGLY_READY 要求的最低核心房数。 */
+      stronglyMinCoreRooms: 2,
+      /** READY 要求的最低 CPU 档位。 */
+      minCpuTier: "comfortable",
+      /** STRONGLY_READY 要求的最低 CPU 档位。 */
+      stronglyMinCpuTier: "abundant",
+      /** G4 净流门槛（能量/tick）：仍要求正向盈余，但允许"边升级边缓慢扩张"
+       * （旧值 5 被升级支出压死，2026-11-08 线上实证后降 2）。 */
+      minNetFlow: 2,
+      /** STRONGLY_READY 的净流门槛（能量/tick）。 */
+      stronglyMinNetFlow: 15,
+      /** READY 要求的最低扩张可用预算（能量）。 */
+      minExpansionBudget: 2000,
+      /** 有活威胁时禁止扩张。 */
+      blockOnLiveThreat: true,
+      /** 有困难房时禁止扩张。 */
+      blockOnStruggling: true,
+      /** G12 候选评分最低阈值（2026-11-08：0.5→0.45，W7N6 U 矿房 0.49 差一点挡死）。 */
+      minCandidateScore: 0.45,
+      /** G14 风险分数最高阈值（超过则 NOT_READY，0..1）。 */
+      maxRiskScore: 0.8,
+    },
   },
 } as const;
 

@@ -1,4 +1,5 @@
 /** Expansion Planner 系统 */
+import { CONFIG } from "../../config";
 import type {
   ExpansionCandidateMemory,
   ExpansionPlanMemory,
@@ -101,15 +102,19 @@ export const expansionPlannerSystem: System = {
       // 玩家 ≠ 己方（BIZ-5 判据 0）：排除情报面里理论不该存在的己方同名档案。
       myUsername: resolveMyUsername(),
     });
-    const pressure = evaluateExpansionPressure({
-      view: plannerInput.resourceView,
-      budget: plannerInput.budget,
-      capacityProfiles: plannerInput.capacityProfiles,
-      gclLevel: Game.gcl?.level ?? 1,
-      ownedRoomCount: plannerInput.resourceView.roomCount,
-      candidateCount: Memory.kernel?.expansionCandidates?.length ?? 0,
-      hasAdversaryPressure: adversary.hasAdversaryPressure,
-    });
+    const pressure = evaluateExpansionPressure(
+      {
+        view: plannerInput.resourceView,
+        budget: plannerInput.budget,
+        capacityProfiles: plannerInput.capacityProfiles,
+        gclLevel: Game.gcl?.level ?? 1,
+        ownedRoomCount: plannerInput.resourceView.roomCount,
+        candidateCount: Memory.kernel?.expansionCandidates?.length ?? 0,
+        hasAdversaryPressure: adversary.hasAdversaryPressure,
+        // 生产默认值显式来自 CONFIG（治理：决策与观测必须可追溯到配置消费端）。
+      },
+      CONFIG.expansion.pressure,
+    );
 
     // ── BIZ-6：Planner Input 超龄闸 ──
     // 快照年龄超上限 → 跳过全量管线（在陈旧 resourceView/budget 上做 discovery、
@@ -134,7 +139,7 @@ export const expansionPlannerSystem: System = {
         adversaryEvidence: adversary.evidence ?? undefined,
       };
       const gStale = globalCache();
-      const tieredBudgetStale = computeTieredBudget(plannerInput.budget);
+      const tieredBudgetStale = computeTieredBudget(plannerInput.budget, CONFIG.expansion.budget);
       gStale.expansionDashboard = {
         tick: ctx.tick,
         pressure: { level: pressure.level, score: pressure.score, dimensions: pressure.dimensions },
@@ -171,7 +176,7 @@ export const expansionPlannerSystem: System = {
     const existingCandidateCount = Memory.kernel?.expansionCandidates?.length ?? 0;
     if (pressure.level === "LOW" && !hasActivePlan && existingCandidateCount === 0) {
       if (!Memory.kernel) Memory.kernel = {};
-      const tieredBudgetFast = computeTieredBudget(plannerInput.budget);
+      const tieredBudgetFast = computeTieredBudget(plannerInput.budget, CONFIG.expansion.budget);
       Memory.kernel.expansionDashboard = {
         tick: ctx.tick,
         readinessTick: queryEmpirePlannerInputTick(),
@@ -247,7 +252,7 @@ export const expansionPlannerSystem: System = {
     const evaluable = candidatePool.filter(
       c => c.status === "DISCOVERED" && c.sourceCount !== undefined && !c.vetoReason,
     );
-    const scored = scoreCandidates(evaluable, {}, ctx.tick);
+    const scored = scoreCandidates(evaluable, {}, ctx.tick, CONFIG.expansion.scoring);
 
     // 合并已评分和未评分候选
     const allCandidates = [
@@ -258,7 +263,11 @@ export const expansionPlannerSystem: System = {
     ];
 
     // ── 步 4：Candidate Ranking ──
-    const ranked: RankedCandidate[] = rankCandidates(allCandidates, ctx.tick);
+    const ranked: RankedCandidate[] = rankCandidates(
+      allCandidates,
+      ctx.tick,
+      CONFIG.expansion.ranking,
+    );
 
     // ── 步 6：重评已有 Plan（经济/Intel 变化时） ──
     plans = plans.map(p => {
@@ -282,10 +291,15 @@ export const expansionPlannerSystem: System = {
     }
 
     // ── 步 7：Hysteresis 推进（EVALUATED → READY） ──
-    const tieredBudget = computeTieredBudget(plannerInput.budget);
+    const tieredBudget = computeTieredBudget(plannerInput.budget, CONFIG.expansion.budget);
     const topCandidate = ranked[0]?.candidate;
-    const cost = topCandidate ? estimateExpansionCost(topCandidate) : undefined;
-    const payback = topCandidate && cost ? evaluatePayback(topCandidate, cost) : undefined;
+    const cost = topCandidate
+      ? estimateExpansionCost(topCandidate, CONFIG.expansion.costModel)
+      : undefined;
+    const payback =
+      topCandidate && cost
+        ? evaluatePayback(topCandidate, cost, CONFIG.expansion.payback)
+        : undefined;
     const risk =
       topCandidate && cost
         ? evaluateRisk(
@@ -294,6 +308,7 @@ export const expansionPlannerSystem: System = {
             plannerInput.budget.reserve,
             ctx.tick - topCandidate.lastSeen,
             10000,
+            CONFIG.expansion.risk,
           )
         : undefined;
     const extendedReadiness = evaluateExpansionReadinessExtended(
@@ -301,15 +316,16 @@ export const expansionPlannerSystem: System = {
       cost,
       risk,
       tieredBudget,
+      CONFIG.strategy.readiness,
     );
     const isReady = extendedReadiness.allPassed && plannerInput.readiness.readiness !== "NOT_READY";
 
-    plans = plans.map(p => applyHysteresis(p, isReady, ctx.tick));
+    plans = plans.map(p => applyHysteresis(p, isReady, ctx.tick, CONFIG.expansion.lifecycle));
 
     // ── 步 7.5：EVALUATED 僵尸 TTL 作废 ──
     // 被 G6 等执行闸长期挡住的计划永停 EVALUATED（线上滞留 40 万 tick），超期作废，
     // 释放 MAX_ACTIVE_PLANS 名额；rebuildCooldown 挡「作废→立即重建」抖动。
-    const stale = cancelStaleEvaluatedPlans(plans, ctx.tick);
+    const stale = cancelStaleEvaluatedPlans(plans, ctx.tick, CONFIG.expansion.lifecycle);
     if (stale.cancelled > 0) {
       log.info(
         "expansion-planner",
@@ -379,7 +395,7 @@ export const expansionPlannerSystem: System = {
     }
 
     // ── 步 10：清理终态 Plan ──
-    plans = prunePlans(plans, ctx.tick);
+    plans = prunePlans(plans, ctx.tick, CONFIG.expansion.lifecycle);
 
     // ── 步 11：持久化到 Memory ──
     if (!Memory.kernel) Memory.kernel = {};

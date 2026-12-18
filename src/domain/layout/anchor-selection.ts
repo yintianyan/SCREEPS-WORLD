@@ -1,5 +1,6 @@
 /** 约束推导锚点选择 — 从地形约束推导最优核心位置。 */
 
+import { CONFIG } from "../../config";
 import type { DistanceField } from "./terrain-analysis";
 import { opennessAt, countBlockedCells } from "./terrain-analysis";
 
@@ -13,15 +14,8 @@ export interface AnchorWeights {
   readonly mineralDist: number;
 }
 
-/** 默认权重 — 地形平坦度最重要，blockedCells 强惩罚。 */
-export const DEFAULT_WEIGHTS: AnchorWeights = {
-  openness: 5,
-  sourceDist: -2,
-  controllerDist: -1.5,
-  exitDistance: 2,
-  blockedCells: -3,
-  mineralDist: -0.5,
-};
+/** 生产默认值 — 唯一来源是 {@link CONFIG.layout.anchorWeights}（类型化投影）。 */
+export const DEFAULT_WEIGHTS: AnchorWeights = CONFIG.layout.anchorWeights;
 
 export interface AnchorConstraint {
   /** 核心区域开放度（Distance Transform 值）。 */

@@ -1601,31 +1601,6 @@ declare global {
      */
     needWallClear?: boolean;
 
-    // ─── 扩展：RemoteMiningOperation 关联字段 ────────
-
-    /**
-     * 关联的 RemoteMiningOperation ID（"remote_mining:${homeRoom}:${targetRoom}"）。
-     * 渐进迁移：remoteOps 保留为执行器侧扁平结构，此字段关联到
-     * globalCache 中的 RemoteMiningOperationContext。undefined = 尚未关联。
-     */
-    operationId?: string;
-    /**
-     * Remote Operation Checkpoint（"discovered"|"validated"|"prepared"|
-     * "infrastructure_ready"|"mining_active"|"logistics_active"|"economic_active"）。
-     * 镜像 globalCache 中 RemoteMiningOperationContext.checkpoint。
-     */
-    checkpoint?: string;
-    /**
-     * Remote Economic Health（"healthy"|"degraded"|"unprofitable"|
-     * "suspended"|"failed"）。镜像 globalCache 中
-     * RemoteMiningOperationContext.economicHealth。
-     */
-    economicHealth?: string;
-    /**
-     * 预算消耗累计（能量）。镜像 globalCache 中
-     * RemoteMiningOperationContext.budget.consumed。
-     */
-    budgetConsumed?: number;
     /**
      * 实测收支账本（v47+）— 口径见 domain/remote/op-ledger。heap 是实时累加器
      * （creeps 层只写 heap），本字段是跨 global reset 的持久层，

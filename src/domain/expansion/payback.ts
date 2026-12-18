@@ -1,5 +1,6 @@
 /** Expansion Payback Model */
 
+import { CONFIG } from "../../config";
 import type { ExpansionCandidateV2 } from "./candidate";
 import type { ExpansionCostEstimate } from "./cost-model";
 
@@ -35,13 +36,8 @@ export interface PaybackOptions {
   matureEfficiency: number;
 }
 
-export const DEFAULT_PAYBACK_OPTIONS: PaybackOptions = {
-  nominalIncomePerSource: 10,
-  assumedEfficiency: 0.3,
-  maxPaybackTicks: 50000,
-  minRoi: 1.5,
-  matureEfficiency: 0.7,
-};
+/** 生产默认值 — 唯一来源是 {@link CONFIG.expansion.payback}（类型化投影）。 */
+export const DEFAULT_PAYBACK_OPTIONS: PaybackOptions = CONFIG.expansion.payback;
 
 /**
  * 评估扩张投资回收期（纯函数）。

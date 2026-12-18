@@ -1,5 +1,6 @@
 /** 约束推导结构放置 — 替代 compact-core-v2 固定 dx/dy 模板，贪心为每个结构 */
 
+import { CONFIG } from "../../config";
 import type { DistanceField } from "./terrain-analysis";
 import { opennessAt } from "./terrain-analysis";
 import type { BuildPriority, LayoutPhase } from "./types";
@@ -28,13 +29,8 @@ export interface PlacerConfig {
   readonly sealTolerance?: Readonly<Record<string, number>>;
 }
 
-export const DEFAULT_PLACER_CONFIG: PlacerConfig = {
-  maxRadius: 7,
-  minOpenness: 2,
-  sealTolerance: {
-    [STRUCTURE_EXTENSION]: 1,
-  },
-};
+/** 生产默认值 — 唯一来源是 {@link CONFIG.layout.placer}（类型化投影）。 */
+export const DEFAULT_PLACER_CONFIG: PlacerConfig = CONFIG.layout.placer;
 
 /**
  * 自适应搜索半径硬上限：候选池不足时 placeStructures 自动外扩至满足或达此上限。

@@ -1,5 +1,6 @@
 /** Empire Budget */
 
+import { CONFIG } from "../../config";
 import type { EmpireResourceView } from "./resource-view";
 import type { EmpireEconomicHealth } from "./economic-health";
 
@@ -49,14 +50,8 @@ export interface BudgetOptions {
   survivalExtraRatio: number;
 }
 
-export const DEFAULT_BUDGET_OPTIONS: BudgetOptions = {
-  emergencyReserveRatio: 0.2,
-  coreReserveRatio: 0.1,
-  expansionReserveRatio: 0.15,
-  productionRatio: 0.4,
-  infrastructureRatio: 0.2,
-  survivalExtraRatio: 0.15,
-};
+/** 生产默认值 — 唯一来源是 {@link CONFIG.strategy.budget}（类型化投影）。 */
+export const DEFAULT_BUDGET_OPTIONS: BudgetOptions = CONFIG.strategy.budget;
 
 /**
  * 计算帝国经济预算分配（纯函数）。

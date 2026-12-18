@@ -4,12 +4,7 @@ import type { RoomSnapshot } from "../../kernel/contracts";
 import { CONFIG } from "../../config";
 import { createCoreRoadTasks, candidateToBuildTask } from "./task-factory";
 import { evaluateRoadCandidates } from "./road-policy";
-import {
-  planCorridorRoads,
-  type CorridorPathCacheStore,
-  type PathFn,
-  DEFAULT_CORRIDOR_OPTIONS,
-} from "./corridor-roads";
+import { planCorridorRoads, type CorridorPathCacheStore, type PathFn } from "./corridor-roads";
 
 /**
  * 统一道路规划 — 合并三种道路来源，由 layout-planner 编排器调用
@@ -141,7 +136,8 @@ export function planRoads(ctx: RoadPlanContext): BuildTask[] {
     const corridorRoads = planCorridorRoads(
       snapshot,
       ctx.tick,
-      DEFAULT_CORRIDOR_OPTIONS,
+      // 生产默认值显式来自 CONFIG（治理：分段铺设额度可追溯）。
+      CONFIG.layout.corridor,
       // 运行时由 system 层注入受预算约束的实现；缺省（单测未注入）时规划空转跳过
       // —— 不回退到直调 PathFinder.search（预算账本必须全覆盖，评审修正 3）。
       ctx.corridorPathFnFactory?.(protectedPositions) ?? (() => []),

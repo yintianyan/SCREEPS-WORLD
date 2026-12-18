@@ -4,6 +4,7 @@ import { CONFIG } from "../../../config";
 import type { TickContext } from "../../../kernel/contracts";
 import { log } from "../../../kernel/log";
 import { makeOperationId } from "../../../domain/expansion/uoem-types";
+import { terrainGateVetoReason } from "../../../domain/expansion/candidate";
 import type { ExpansionPlan, PlanStatus } from "../../../domain/expansion/plan";
 import {
   validateExecutionGate,
@@ -162,17 +163,14 @@ function isCandidateStillValid(roomName: string, tick: number): boolean {
   // pruneBlacklist 已在本函数前跑过：还在表里就说明冷却未过。
   if (Memory.kernel?.expansionBlacklist?.[roomName] !== undefined) return false;
   // 选点前置复核：老计划立项时没有地形指标，侦察补上后用**同一把尺**在执行前再判一次
-  // （锚点到 controller>25 / 锚点评分<0 / 遗留 spawn 距锚点>12 / 非 normal 直接判无效 ⇒ 计划 CANCELLED）。
-  // 2026-11-08：wallRatio 门槛与 buildCandidate 同步 0.3→0.5 —— 两处不同源会让
+  // （非 normal 直接判无效；地形门与发现/重评共用 terrainGateVetoReason，
+  // 阈值唯一来源 CONFIG.expansion.candidateGates ⇒ 计划 CANCELLED）。
+  // 历史教训：复核与立项两处各写一份内联阈值时，调门槛必须双处同步——漏一处就是
   // "候选通过、计划一立就被这道复核取消"，等于新阈值白改。
   const intel = getRoomIntel(roomName)?.payload;
   if (intel) {
     if (intel.kind !== "normal") return false;
-    if (intel.wallRatio !== undefined && intel.wallRatio > 0.5) return false;
-    if (intel.anchorToController !== undefined && intel.anchorToController > 25) return false;
-    if (intel.bestAnchorScore !== undefined && intel.bestAnchorScore < 0) return false;
-    if (intel.leftoverSpawnToAnchor !== undefined && intel.leftoverSpawnToAnchor > 12) return false;
-    if (intel.anchorPlaceableRatio !== undefined && intel.anchorPlaceableRatio < 0.85) return false;
+    if (terrainGateVetoReason(CONFIG.expansion.candidateGates, intel) !== undefined) return false;
   }
   return true;
 }

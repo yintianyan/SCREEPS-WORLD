@@ -139,8 +139,6 @@ export interface RegistryEntry {
   firstSeen: number;
   claimed: boolean;
   claimedAt?: number;
-  /** 饥饿老化一次性提级标记。 */
-  promotedOnce?: boolean;
 }
 
 /** 注册表对账结果。 */
@@ -187,24 +185,4 @@ export function reconcileRegistry(
 export function applyShrink(reqs: TransportRequest[], shrink: boolean): TransportRequest[] {
   if (!shrink) return reqs;
   return reqs.filter(r => r.priority <= 1);
-}
-/**
- * 饥饿老化：age > promoteAfter 且 priority ≥ 2 → 提一级（一次性）。
- * 仅 P2/P3 适用；Recovery 档不生效（调用方在降档时不调用本函数）。
- */
-export function promoteAged(
-  reqs: TransportRequest[],
-  registry: Map<string, RegistryEntry>,
-  tick: number,
-  promoteAfterTicks: number,
-): void {
-  for (const r of reqs) {
-    if (r.priority < 2) continue;
-    const e = registry.get(r.key);
-    if (!e || e.promotedOnce) continue;
-    if (tick - e.firstSeen > promoteAfterTicks) {
-      r.priority = (r.priority - 1) as 0 | 1 | 2 | 3;
-      e.promotedOnce = true;
-    }
-  }
 }

@@ -28,12 +28,9 @@ import {
   buildObstaclePositionSet,
   type ValidationOptions,
 } from "./validation";
+import { CONFIG } from "../../config";
 import { computeDistanceField } from "./terrain-analysis";
-import {
-  placeStructures,
-  placementsToCandidates,
-  DEFAULT_PLACER_CONFIG,
-} from "./constraint-placer";
+import { placeStructures, placementsToCandidates } from "./constraint-placer";
 import { COMPACT_CORE_V2 } from "./templates/compact-core-v2";
 import type { Blueprint } from "./types";
 
@@ -398,7 +395,8 @@ export function planCoreStage(input: {
       snapshot.rcl,
       occupiedSet,
       computeCommittedCounts(snapshot, queue),
-      DEFAULT_PLACER_CONFIG,
+      // 生产默认值显式来自 CONFIG（治理：放置算法参数可追溯）。
+      CONFIG.layout.placer,
       energyEndpoints,
       snapshot.labs.map(l => ({ x: l.pos.x, y: l.pos.y })),
       snapshot.roomName,

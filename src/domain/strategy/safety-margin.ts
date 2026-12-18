@@ -1,5 +1,6 @@
 /** Economic Safety Margin */
 
+import { CONFIG } from "../../config";
 import type { EmpireResourceView } from "./resource-view";
 import type { EmpireEconomicHealth } from "./economic-health";
 
@@ -44,17 +45,8 @@ export interface SafetyMarginOptions {
   weightPopulation: number;
 }
 
-export const DEFAULT_SAFETY_MARGIN_OPTIONS: SafetyMarginOptions = {
-  reserveFullMark: 1000,
-  reservePassMark: 200,
-  productionFullMark: 10,
-  selfSufficiencyFullMark: 0.7,
-  weightProduction: 0.3,
-  weightReserve: 0.2,
-  weightHealth: 0.25,
-  weightSelfSufficiency: 0.15,
-  weightPopulation: 0.1,
-};
+/** 生产默认值 — 唯一来源是 {@link CONFIG.strategy.safetyMargin}（类型化投影）。 */
+export const DEFAULT_SAFETY_MARGIN_OPTIONS: SafetyMarginOptions = CONFIG.strategy.safetyMargin;
 
 /**
  * 线性插值安全分数。

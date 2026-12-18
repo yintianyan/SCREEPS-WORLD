@@ -1,5 +1,6 @@
 /** Resource Health */
 
+import { CONFIG } from "../../config";
 import type { ResourceType } from "../operation/agenda-item";
 import type { ResourceLedgerEntry } from "./resource-ledger";
 import { stockReserve } from "./resource-ledger";
@@ -51,12 +52,8 @@ export interface ResourceHealthOptions {
 }
 
 /** 默认参数。 */
-export const DEFAULT_RESOURCE_HEALTH_OPTIONS: ResourceHealthOptions = {
-  stableCoverageRatio: 1.0,
-  healthyCoverageRatio: 2.0,
-  deficitAbsoluteThreshold: 100,
-  rateAlpha: 0.15,
-};
+/** 生产默认值 — 唯一来源是 {@link CONFIG.economy.resourceHealth}（类型化投影）。 */
+export const DEFAULT_RESOURCE_HEALTH_OPTIONS: ResourceHealthOptions = CONFIG.economy.resourceHealth;
 
 // ─── 评估函数 ──────────────────────────────────────────────
 

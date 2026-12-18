@@ -1,5 +1,7 @@
 /** 算力容量模型 — 规模规划的 CPU 前馈层。 */
 
+import { CONFIG } from "../../config";
+
 export type CapacityTier = "abundant" | "comfortable" | "tight" | "constrained";
 
 export interface CapacityInput {
@@ -98,15 +100,12 @@ export interface CapacityOptions {
   upgradeWindowTicks: number;
 }
 
-export const DEFAULT_CAPACITY_OPTIONS: CapacityOptions = {
-  abundantRatio: 0.35,
-  tightRatio: 0.5,
-  constrainedRatio: 0.8,
-  abundantPeakRatio: 0.45,
-  tightPeakRatio: 0.7,
-  constrainedPeakRatio: 0.85,
-  upgradeWindowTicks: 300,
-};
+/**
+ * 生产默认值 — 唯一来源是 {@link CONFIG.capacity}（类型化投影；CONFIG.capacity 另有
+ * 本接口之外的字段 peakMinSamples，属结构多余属性，赋值合法）。生产入口
+ * empire-strategy 已逐字段显式传 CONFIG。
+ */
+export const DEFAULT_CAPACITY_OPTIONS: CapacityOptions = CONFIG.capacity;
 
 export interface CapacityState {
   tier: CapacityTier;

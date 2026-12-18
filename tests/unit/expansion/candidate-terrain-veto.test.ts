@@ -1,6 +1,13 @@
 /** claim 之前的地形/锚点否决（W38S58 反例）。 */
 import { describe, expect, it } from "vitest";
-import { buildCandidate } from "../../../src/domain/expansion/candidate";
+import {
+  buildCandidate,
+  revalidateCandidate,
+  terrainGateVetoReason,
+  type CandidateGates,
+  type TerrainGateInput,
+} from "../../../src/domain/expansion/candidate";
+import { CONFIG } from "../../../src/config";
 import type { RoomIntel } from "../../../src/domain/intel";
 
 function makeIntel(over: Partial<RoomIntel> = {}): RoomIntel {
@@ -92,5 +99,83 @@ describe("buildCandidate — 选点前置否决", () => {
   it("未侦察地形（字段缺省）⇒ 不因地形否决（留给侦察后复核）", () => {
     const c = build({});
     expect(c.status).toBe("DISCOVERED");
+  });
+});
+
+/**
+ * terrainGateVetoReason — 发现/重评/执行前复核共用的唯一门控实现。
+ * 为什么收敛成一个函数而不只统一数值：三处各写一份内联阈值时，调门槛必须
+ * 三处同步——漏一处就是"候选通过、计划一立就被复核取消"的逻辑漂移。
+ */
+describe("terrainGateVetoReason — 共享门控函数", () => {
+  const gates: CandidateGates = CONFIG.expansion.candidateGates;
+
+  it("恰好压线 ⇒ 放行（> 上限 / < 下限 才否决，边界值本身合法）", () => {
+    const atBoundaries: TerrainGateInput = {
+      wallRatio: gates.maxWallRatio,
+      anchorToController: gates.maxAnchorToController,
+      bestAnchorScore: gates.minBestAnchorScore,
+      leftoverSpawnToAnchor: gates.maxLeftoverSpawnToAnchor,
+      anchorPlaceableRatio: gates.minAnchorPlaceableRatio,
+    };
+    expect(terrainGateVetoReason(gates, atBoundaries)).toBeUndefined();
+  });
+
+  it("刚越线 1 个单位 ⇒ 否决，且 vetoReason 带可读数值", () => {
+    expect(terrainGateVetoReason(gates, { wallRatio: gates.maxWallRatio + 0.01 })).toBe(
+      `terrain-walls=${(gates.maxWallRatio + 0.01).toFixed(2)}`,
+    );
+    expect(
+      terrainGateVetoReason(gates, { anchorToController: gates.maxAnchorToController + 1 }),
+    ).toBe(`anchor-far-ctrl=${gates.maxAnchorToController + 1}`);
+    expect(terrainGateVetoReason(gates, { bestAnchorScore: gates.minBestAnchorScore - 0.5 })).toBe(
+      `anchor-score=${(gates.minBestAnchorScore - 0.5).toFixed(1)}`,
+    );
+    expect(
+      terrainGateVetoReason(gates, { leftoverSpawnToAnchor: gates.maxLeftoverSpawnToAnchor + 1 }),
+    ).toBe(`leftover-spawn-far=${gates.maxLeftoverSpawnToAnchor + 1}`);
+    expect(
+      terrainGateVetoReason(gates, { anchorPlaceableRatio: gates.minAnchorPlaceableRatio - 0.05 }),
+    ).toBe(`anchor-fit=${(gates.minAnchorPlaceableRatio - 0.05).toFixed(2)}`);
+  });
+
+  it("多项越线 ⇒ first-match-wins（terrain-walls 最先判，顺序即观测契约）", () => {
+    const reason = terrainGateVetoReason(gates, {
+      wallRatio: gates.maxWallRatio + 0.1,
+      anchorToController: gates.maxAnchorToController + 5,
+      bestAnchorScore: -1,
+    });
+    expect(reason).toContain("terrain-walls");
+  });
+
+  it("字段缺省（未侦察）⇒ 不否决", () => {
+    expect(terrainGateVetoReason(gates, {})).toBeUndefined();
+  });
+
+  it("注入自定义 gates 生效（单测可独立于 CONFIG 值覆盖边界场景）", () => {
+    const strict: CandidateGates = { ...gates, maxWallRatio: 0.1 };
+    expect(terrainGateVetoReason(strict, { wallRatio: 0.36 })).toContain("terrain-walls");
+    expect(terrainGateVetoReason(gates, { wallRatio: 0.36 })).toBeUndefined();
+  });
+});
+
+/** 重评路径（revalidateCandidate）与发现路径必须同判 —— Intel 未刷新的保留候选也按当前规则重判。 */
+describe("revalidateCandidate — 与 buildCandidate 共用同一把地形尺", () => {
+  it("立项后地形指标补齐且越线的候选，重评时被拒（同值同因）", () => {
+    // 先以未侦察地形立项（DISCOVERED），模拟"老计划立项时没有地形指标，侦察补上"的时序。
+    const candidate = build({});
+    expect(candidate.status).toBe("DISCOVERED");
+    candidate.terrain.wallRatio = 0.51;
+    revalidateCandidate(candidate, ["W37S58"], [], "me");
+    expect(candidate.status).toBe("REJECTED");
+    expect(candidate.vetoReason).toContain("terrain-walls");
+  });
+
+  it("历史 REJECTED 候选在阈值放宽后重评 ⇒ 退回 DISCOVERED（可重新评分）", () => {
+    const candidate = build({ wallRatio: 0.51, anchorToController: 10, bestAnchorScore: 15 });
+    expect(candidate.status).toBe("REJECTED");
+    candidate.terrain.wallRatio = 0.36;
+    revalidateCandidate(candidate, ["W37S58"], [], "me");
+    expect(candidate.status).toBe("DISCOVERED");
   });
 });

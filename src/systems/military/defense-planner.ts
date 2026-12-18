@@ -678,7 +678,14 @@ function planDefense(
     obstacleSet: buildObstaclePositionSet(snapshot),
   };
 
-  const defenseCandidates = createDefenseTasks(snapshot, exitPositions, room, validationOptions);
+  // 防御线生成参数显式来自 CONFIG（治理：minRcl/半径/线长/条数可追溯）。
+  const defenseCandidates = createDefenseTasks(
+    snapshot,
+    exitPositions,
+    room,
+    validationOptions,
+    CONFIG.layout.defense,
+  );
 
   for (const candidate of defenseCandidates) {
     if (existingKeys.has(candidate.key)) continue;

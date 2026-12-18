@@ -1,5 +1,6 @@
 /** Resource Bottleneck */
 
+import { CONFIG } from "../../config";
 import type { ResourceType } from "../operation/agenda-item";
 import type { ResourceLedger } from "./resource-ledger";
 import type { ResourceHealthResult } from "./resource-health";
@@ -48,12 +49,8 @@ export interface BottleneckOptions {
 }
 
 /** 默认参数。 */
-export const DEFAULT_BOTTLENECK_OPTIONS: BottleneckOptions = {
-  criticalMultiplier: 1.5,
-  deficitWeight: 0.4,
-  productionGapWeight: 0.3,
-  healthWeight: 0.3,
-};
+/** 生产默认值 — 唯一来源是 {@link CONFIG.economy.bottleneck}（类型化投影）。 */
+export const DEFAULT_BOTTLENECK_OPTIONS: BottleneckOptions = CONFIG.economy.bottleneck;
 
 // ─── 评估函数 ──────────────────────────────────────────────
 

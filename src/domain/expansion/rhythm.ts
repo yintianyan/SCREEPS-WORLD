@@ -1,5 +1,7 @@
 /** 扩张节奏自适应 — 从失败中学习怎么扩张。 */
 
+import { CONFIG } from "../../config";
+
 /** 扩张任务最终结果（每任务一条，收摊时追加）。 */
 export type ExpansionOutcomeKind = "success" | "stolen" | "timeout" | "lost" | "aborted";
 
@@ -24,17 +26,8 @@ export interface RhythmOptions {
   successRatioRelax: number;
 }
 
-export const DEFAULT_RHYTHM_OPTIONS: RhythmOptions = {
-  ringSize: 8,
-  pauseFailures: 3,
-  pauseTicks: 20000,
-  minSourcesBase: 1,
-  minSourcesOnStolen: 2,
-  stolenWindow: 6,
-  stolenThreshold: 2,
-  relaxWindow: 6,
-  successRatioRelax: 2 / 3,
-};
+/** 生产默认值 — 唯一来源是 {@link CONFIG.expansion.rhythm}（类型化投影；生产入口 uoem-events 已显式传 CONFIG）。 */
+export const DEFAULT_RHYTHM_OPTIONS: RhythmOptions = CONFIG.expansion.rhythm;
 
 export interface RhythmResult {
   /** 连续失败数（含最新一条）。 */

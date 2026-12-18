@@ -2,10 +2,7 @@
 import { CONFIG } from "../../config";
 import type { Priority, System, TickContext } from "../../kernel/contracts";
 import { log } from "../../kernel/log";
-import {
-  evaluateExpansionCooldown,
-  DEFAULT_COOLDOWN_CONFIG,
-} from "../../domain/expansion/expansion-cooldown";
+import { evaluateExpansionCooldown } from "../../domain/expansion/expansion-cooldown";
 import { runBootstrapLane } from "./expansion/bootstrap-lane";
 import { tryConsumePlan } from "./expansion/plan-adapter";
 import { advanceExecutionStateMachine } from "./expansion/state-machine";
@@ -65,7 +62,9 @@ export const expansionManagerSystem: System = {
         lastCompletedTick: Memory.kernel.lastExpansionCompletedTick,
         activeExpansionCount: Memory.kernel.expansion ? 1 : 0,
         currentTick: ctx.tick,
-        config: DEFAULT_COOLDOWN_CONFIG,
+        // 生产默认值直接读 CONFIG —— 域内 DEFAULT_COOLDOWN_CONFIG 只是同一对象的投影，
+        // 生产路径不再引用域侧名字（治理：消费端可静态审计）。
+        config: CONFIG.expansion.cooldown,
       });
       if (!cooldownResult.allowed) {
         log.info("expansion", `[${ctx.tick}] expansion: ${cooldownResult.evidence}`);

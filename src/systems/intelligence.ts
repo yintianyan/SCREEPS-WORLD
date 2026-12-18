@@ -1,5 +1,6 @@
 /** Intelligence 系统 — IntelState 唯一写者（完整版情报架构） */
 import type { Priority, System, TickContext } from "../kernel/contracts";
+import { CONFIG } from "../config";
 import { safeRun } from "../kernel/safe-run";
 import { globalCache } from "../kernel/global-cache";
 import {
@@ -34,8 +35,8 @@ const roomEntries = new Map<string, IntelEntry>();
 /** 玩家域威胁记忆：owner → 条目（segment 冷存持久化，heap 为活跃副本）。 */
 const playerEntries = new Map<string, PlayerIntelEntry>();
 
-/** 老化周期（低频批处理；写事件式采集每 interval 都跑，老化 100t 一次）。 */
-const AGING_INTERVAL = 100;
+/** 老化周期（低频批处理）— 唯一来源 CONFIG.intel.agingInterval。 */
+const AGING_INTERVAL = CONFIG.intel.agingInterval;
 const PARENT_INTERVAL = 10;
 
 /** 老化批上一次真正跑起来的 tick（heap：换码后首拍即跑，与 ageRooms/capRooms 的幂等性一致）。 */

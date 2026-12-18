@@ -301,59 +301,13 @@ export interface PhaseOptions {
   bootstrapEnterTicks: number;
 }
 
-export const DEFAULT_PHASE_OPTIONS: PhaseOptions = {
-  // 迟滞带加宽：进入 crisis 需 150 分，退出需降到 30。
-  // 旧值 100/40 在 ec=300 时 4 tick 即触发，导致 phase 在 growth↔crisis 间高频振荡。
-  drainEnterScore: 150,
-  drainExitScore: 30,
-  recoveryClearScore: 5,
-  // 流量口径：每 3 E 未抵销的净流失记 1 分 ⇒ 进危机带需要净亏 450 E。
-  // 标定：开发房实测 |赤字| p50=3 / p90=10 / p99=20，战争房豁免后 p50=60。
-  drainEnergyPerPoint: 3,
-  // 沿用次数计时代的非对称比 40/15：盈余消分比赤字积分快，破临界振荡的设计不变。
-  recoveryBias: 40 / 15,
-  // 连续静止 200 tick 后才开始以 0.5 分/tick 慢消分：给 crisis 带一个出口，
-  // 又不吃掉间歇性失血的计分灵敏度。理由详见字段注释。
-  idleDecayTicks: 200,
-  idleRecoveryStep: 0.5,
-  // 单 tick 最多积 60 分（=180 E/tick）：一次脉冲不得独自判危机。
-  drainStepCap: 60,
-  // 流动性陷阱收紧：ec=300 时 spendableRatio<0.3 太容易触发（spawn 空=常态）。
-  // 0.15 → ec=300 时需 spendable<45 才触发；0.8 → container 80%+ 才算积压。
-  liquiditySpendableRatio: 0.15,
-  liquidityFrozenRatio: 0.8,
-  // 非对称步长：陷阱累积慢（15/tick），恢复快（50/tick）——交替场景下净 -35/tick。
-  liquidityStep: 15,
-  liquidityRecoveryStep: 50,
-  // 陷阱需连续成立 50 次评估才开始计分：实测富室战争房的瞬态全在 25 tick 内自清，
-  // 而真死锁（无 hauler/无搬运）会一直踩着 —— 50 tick 只杀前者。详见字段注释。
-  liquidityEnterTicks: 50,
-  // 主动消费豁免：spendableRatio ≥ 0.5（spawn 口袋过半）时储备下降不计赤字。
-  // 0.5 给 spawn 补能延迟留余量：孵化脉冲后 hauler 回填需数 tick，健康房常态在 0.5 以上。
-  drainSpendableFloor: 0.5,
-  // 绝对可支付豁免线：沿用项目既有的绝对能量参照系（= upgrade.sprintStorage，冲刺级盈余）。
-  // 详见 PhaseOptions 注释：spendableRatio 那道豁免会被大额孵化本身打掉，比例制水位又永远
-  // 够不着发展期房 —— 两条都不足以把"选择花钱"与"生产崩溃"分开。
-  investmentReserveFloor: CONFIG.economy.waterlines.sprintStorage,
-  // 破产兜底线：同一套绝对刻度的下一档（"可持续水位"）。仅在房里有 storage 时生效。
-  bankruptReserveFloor: CONFIG.economy.waterlines.sustainedStorage,
-  bankruptExitMargin: 1.5,
-  // 最短驻留 100 次评估（room-state 每 tick 评估 → 100 tick）：
-  // 覆盖一轮 creep 孵化 + 通勤周期，让 recovery 期真正攒出缓冲，而非形式性过场。
-  minBandTicks: 100,
-  // srcRatio 强制 crisis 通道阈值（采集塌方失明）。
-  // 私服快照显示 srcRatio=1.0 + storage 流失 12 E/tick 持续 31000 tick 仍判 normal。
-  srcRatioTrap: 0.9,
-  srcStallEnterTicks: 50,
-  storageDrainAccumThreshold: 1000,
-  // 满仓豁免 — storage 80% 以上时 forceCrisis 不触发。
-  // 满仓时 storage 流失是正常消费（upgrader 取能），不是采集失败。
-  forceCrisisStorageHigh: 0.8,
-  // 欠员判据的最低编制：与 spawn 侧的 harvester 下限同源（两处脱钩就会重新制造永久 bootstrap）。
-  harvesterMinStaffing: CONFIG.roles.harvester.minCount,
-  // 欠员驻留闸：实测闪断 1t/12t vs 真替换窗 45t/98t，取介于两者之间的 20。
-  bootstrapEnterTicks: 20,
-};
+/**
+ * 生产默认值 — 唯一来源是 {@link CONFIG.economy.phase}。
+ * 本对象只是 CONFIG 的类型化投影（PhaseOptions 结构在此静态校验：CONFIG 缺字段
+ * 或类型不符即编译失败），不再保存任何生产值副本；单测仍可通过 options 参数
+ * 注入覆盖值（`{...DEFAULT_PHASE_OPTIONS, ...overrides}`），注入边界语义不变。
+ */
+export const DEFAULT_PHASE_OPTIONS: PhaseOptions = CONFIG.economy.phase;
 
 /**
  * 计算殖民相位（纯函数，带迟滞）。双维度危机模型（方案 C）：

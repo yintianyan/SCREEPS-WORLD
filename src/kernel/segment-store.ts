@@ -23,13 +23,20 @@ export const SEGMENT_ECONOMY = CONFIG.memory.segments.economy.id;
 export const SEGMENT_INTEL_PLAYERS = CONFIG.memory.segments.intelPlayers.id;
 
 // ─── 容量常量 ───────────────────────────────────────────────
+// 环容量不是独立常量：观察窗口时长（CONFIG.memory.ttl 各 ring 行的 maxAge）是源，
+// 容量 = maxAge ÷ 采样间隔 推导 —— 消灭「登记值与实际容量看起来相等但没有推导关系」
+// 的手工两套值。改观察窗口只动 ttl 表；改采样间隔则容量自动跟随。
 
-/** CPU 时序环形缓冲容量（每 10 tick 采样 → 300 条 = 3000 tick 窗口）。 */
-const CPU_RING_CAPACITY = 300;
-/** 经济时序环形缓冲容量（每 50 tick 采样 → 200 条 = 10000 tick 窗口）。 */
-const ECONOMY_RING_CAPACITY = 200;
-/** 事件日志环形缓冲容量（保留最近 500 条事件）。 */
-const EVENT_RING_CAPACITY = 500;
+/** CPU 时序环形缓冲容量（3000 tick 窗口 ÷ 10 tick 采样 = 300 条）。 */
+const CPU_RING_CAPACITY =
+  CONFIG.memory.ttl.telemetryRing!.maxAge / CONFIG.telemetry.cpuSampleInterval;
+/** 经济时序环形缓冲容量（10000 tick 窗口 ÷ 50 tick 采样 = 200 条）。 */
+const ECONOMY_RING_CAPACITY =
+  CONFIG.memory.ttl.economyRing!.maxAge / CONFIG.telemetry.economySampleInterval;
+/** 事件日志环形缓冲容量（5000 tick 窗口 ÷ 10 tick 事件节拍 = 500 条；事件 flush 随
+ * telemetry-collector 同节拍运行，故事件环也用 cpuSampleInterval 作分母）。 */
+const EVENT_RING_CAPACITY =
+  CONFIG.memory.ttl.eventLogRing!.maxAge / CONFIG.telemetry.cpuSampleInterval;
 
 // ─── 数据类型 ───────────────────────────────────────────────
 

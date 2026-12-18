@@ -1,5 +1,6 @@
 /** Tiered Expansion Budget */
 
+import { CONFIG } from "../../config";
 import type { EmpireBudget } from "../strategy/budget";
 
 /** 递进式扩张预算。 */
@@ -34,11 +35,8 @@ export interface TieredBudgetOptions {
   operationalRatio: number;
 }
 
-export const DEFAULT_TIERED_BUDGET_OPTIONS: TieredBudgetOptions = {
-  emergencyRatio: 0.2,
-  coreRatio: 0.1,
-  operationalRatio: 0.6,
-};
+/** 生产默认值 — 唯一来源是 {@link CONFIG.expansion.budget}（类型化投影）。 */
+export const DEFAULT_TIERED_BUDGET_OPTIONS: TieredBudgetOptions = CONFIG.expansion.budget;
 
 /**
  * 从 EmpireBudget 派生递进式扩张预算（纯函数）。

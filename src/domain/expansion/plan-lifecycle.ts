@@ -1,5 +1,6 @@
 /** Plan Lifecycle */
 
+import { CONFIG } from "../../config";
 import type { ExpansionPlan, PlanStatus } from "./plan";
 import { updatePlanStatus } from "./plan";
 
@@ -44,13 +45,11 @@ export interface LifecycleOptions {
   evaluatedStaleTicks: number;
 }
 
-export const DEFAULT_LIFECYCLE_OPTIONS: LifecycleOptions = {
-  downgradeTicks: 200,
-  upgradeTicks: 500,
-  rebuildCooldown: 10000,
-  reevalInterval: 500,
-  evaluatedStaleTicks: 50000,
-};
+/**
+ * 生产默认值 — 唯一来源是 {@link CONFIG.expansion.lifecycle}（类型化投影，
+ * 不再保存生产值副本；单测仍经 options 参数注入覆盖值）。
+ */
+export const DEFAULT_LIFECYCLE_OPTIONS: LifecycleOptions = CONFIG.expansion.lifecycle;
 
 /**
  * Plan 去重：同一 roomName 最多一个 Active Plan。

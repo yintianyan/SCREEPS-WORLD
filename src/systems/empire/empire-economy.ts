@@ -243,7 +243,8 @@ export const empireEconomySystem: System = {
       if (!profiles.some(p => p.roomName === roomName)) delete gateStore[roomName];
     }
     const gateView = buildEmpireResourceView(gateProfiles, ctx.tick);
-    const gateHealth = evaluateEconomicHealth(gateView);
+    // 评估参数显式来自 CONFIG（治理：战略层阈值可追溯消费端）。
+    const gateHealth = evaluateEconomicHealth(gateView, CONFIG.strategy.economicHealth);
 
     // ── 步 4c：失血闸专用净流（剔除计划性资本支出）──
     // 与 gateNetFlow 用同一条递推、同一个 α ⇒ 两条序列只差 `capex` 一项，差值可逐拍归因。
@@ -273,7 +274,7 @@ export const empireEconomySystem: System = {
     );
 
     // ── 步 5：Empire Economic Health ──
-    const health = evaluateEconomicHealth(resourceView);
+    const health = evaluateEconomicHealth(resourceView, CONFIG.strategy.economicHealth);
 
     // ── 步 6：Resource Imbalance Detection ──
     const imbalance = detectImbalance(profiles, resourceView, ctx.tick);
@@ -296,11 +297,16 @@ export const empireEconomySystem: System = {
       budget,
       cpuTier as "abundant" | "comfortable" | "tight" | "constrained",
       postureExpansionAllowed,
-      computeTieredBudget(budget).availableExpansion,
+      computeTieredBudget(budget, CONFIG.expansion.budget).availableExpansion,
+      CONFIG.strategy.readiness,
     );
 
     // ── 步 9：Safety Margin ──
-    const safetyMargin = evaluateSafetyMargin(resourceView, health.health);
+    const safetyMargin = evaluateSafetyMargin(
+      resourceView,
+      health.health,
+      CONFIG.strategy.safetyMargin,
+    );
 
     // ── 步 10：Empire Planner Input ──
     const plannerInput = buildEmpirePlannerInput(
@@ -323,8 +329,13 @@ export const empireEconomySystem: System = {
     const allSnapshots = Array.from(ctx.snapshots());
     const empireLedger = buildEmpireResourceLedger(allSnapshots);
     const energyHealthStatus = mapEnergyHealthToResourceHealth(health.health);
-    const multiHealth = evaluateMultiResourceHealth(ctx.tick, empireLedger, energyHealthStatus);
-    const bottlenecks = identifyBottlenecks(empireLedger);
+    const multiHealth = evaluateMultiResourceHealth(
+      ctx.tick,
+      empireLedger,
+      energyHealthStatus,
+      CONFIG.economy.resourceHealth,
+    );
+    const bottlenecks = identifyBottlenecks(empireLedger, CONFIG.economy.bottleneck);
 
     // 写入 globalCache 供其他系统消费
     const g = globalCache();

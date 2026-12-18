@@ -22,15 +22,6 @@ import {
   type RemoteSourceInput,
 } from "../../../src/domain/remote/remote-source";
 import {
-  assessRemoteValue,
-  computeTransportCost,
-  computeRiskCost,
-  computeInfrastructureCost,
-  gradeValue,
-  batchAssessValues,
-  filterWorthInvesting,
-} from "../../../src/domain/remote/remote-value";
-import {
   createOpportunity,
   approveOpportunity,
   rejectOpportunity,
@@ -49,6 +40,7 @@ import {
   type RemoteOpportunity,
 } from "../../../src/domain/remote/remote-opportunity";
 import type { RemoteResourceValue } from "../../../src/domain/remote/remote-value";
+
 
 // ─── 辅助构造函数 ─────────────────────────────────────────
 
@@ -388,122 +380,6 @@ describe("remote-source.ts", () => {
       expect(restored.hasInvaderCore).toBe(true);
       expect(restored.lastHostileAt).toBe(500);
       expect(restored.status).toBe("degraded");
-    });
-  });
-});
-
-// ═════════════════════════════════════════════════════════
-// remote-value.ts
-// ═════════════════════════════════════════════════════════
-
-describe("remote-value.ts", () => {
-  describe("computeTransportCost", () => {
-    it("有路：pathCost × weight", () => {
-      const s = makeRemoteSource({ pathCost: 100, hasRoad: true });
-      expect(computeTransportCost(s)).toBeCloseTo(100 * 0.003, 5);
-    });
-    it("无路：加 noRoadPenalty", () => {
-      const s = makeRemoteSource({ pathCost: 100, hasRoad: false });
-      expect(computeTransportCost(s)).toBeCloseTo(100 * 0.003 + 1.0, 5);
-    });
-  });
-
-  describe("computeRiskCost", () => {
-    it("riskLevel 0 = base", () => {
-      const s = makeRemoteSource({ riskLevel: 0, hasInvaderCore: false });
-      expect(computeRiskCost(s)).toBeCloseTo(0.5, 5);
-    });
-    it("riskLevel 2 = base + 2×perLevel", () => {
-      const s = makeRemoteSource({ riskLevel: 2, hasInvaderCore: false });
-      expect(computeRiskCost(s)).toBeCloseTo(0.5 + 2 * 1.0, 5);
-    });
-    it("InvaderCore 加惩罚", () => {
-      const s = makeRemoteSource({ riskLevel: 0, hasInvaderCore: true });
-      expect(computeRiskCost(s)).toBeCloseTo(0.5 + 5.0, 5);
-    });
-  });
-
-  describe("computeInfrastructureCost", () => {
-    it("固定值", () => {
-      expect(computeInfrastructureCost(makeRemoteSource())).toBe(0.5);
-    });
-  });
-
-  describe("gradeValue", () => {
-    it(">=15 → premium", () => {
-      expect(gradeValue(15)).toBe("premium");
-    });
-    it(">=8 → profitable", () => {
-      expect(gradeValue(8)).toBe("profitable");
-    });
-    it(">=3 → marginal", () => {
-      expect(gradeValue(3)).toBe("marginal");
-    });
-    it("<3 → unprofitable", () => {
-      expect(gradeValue(2.9)).toBe("unprofitable");
-    });
-  });
-
-  describe("assessRemoteValue", () => {
-    it("高风险远矿评估正确", () => {
-      const s = makeRemoteSource({
-        expectedYield: 20,
-        pathCost: 200,
-        hasRoad: false,
-        riskLevel: 3,
-        hasInvaderCore: false,
-      });
-      const v = assessRemoteValue(s);
-      expect(v.sourceId).toBe(s.id);
-      expect(v.expectedYield).toBe(20);
-      expect(v.transportCost).toBeGreaterThan(0);
-      expect(v.riskCost).toBeGreaterThan(0);
-      expect(v.netValue).toBeLessThan(20);
-      expect(v.netValue).toBe(
-        v.expectedYield - v.transportCost - v.riskCost - v.infrastructureCost,
-      );
-    });
-    it("低风险近矿评估为 premium", () => {
-      const s = makeRemoteSource({
-        expectedYield: 20,
-        pathCost: 50,
-        hasRoad: true,
-        riskLevel: 0,
-      });
-      const v = assessRemoteValue(s);
-      expect(v.grade).toBe("premium");
-      expect(v.worthInvesting).toBe(true);
-    });
-    it("InvaderCore 严重影响净价值", () => {
-      const s = makeRemoteSource({
-        expectedYield: 20,
-        hasInvaderCore: true,
-        riskLevel: 3,
-      });
-      const v = assessRemoteValue(s);
-      expect(v.netValue).toBeLessThan(12);
-    });
-  });
-
-  describe("batchAssessValues", () => {
-    it("按 netValue 降序排列", () => {
-      const sources = [
-        makeRemoteSource({ id: "low", targetRoom: "W1N1", expectedYield: 8, riskLevel: 2 }),
-        makeRemoteSource({ id: "high", targetRoom: "W2N2", expectedYield: 20, riskLevel: 0 }),
-      ];
-      const values = batchAssessValues(sources);
-      expect(values[0]!.netValue).toBeGreaterThanOrEqual(values[1]!.netValue);
-    });
-  });
-
-  describe("filterWorthInvesting", () => {
-    it("只返回 worthInvesting=true", () => {
-      const sources = [
-        makeRemoteSource({ id: "good", expectedYield: 20, riskLevel: 0 }),
-        makeRemoteSource({ id: "bad", expectedYield: 5, riskLevel: 3, hasInvaderCore: true }),
-      ];
-      const worth = filterWorthInvesting(sources);
-      expect(worth.every(v => v.worthInvesting)).toBe(true);
     });
   });
 });

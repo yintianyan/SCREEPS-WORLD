@@ -8,6 +8,7 @@
  * - 不访问 Game/Memory/globalCache；所有输入由调用方注入。
  */
 
+import { CONFIG } from "../../config";
 import type {
   FlowAllocation,
   FlowLinkNode,
@@ -18,8 +19,13 @@ import type {
   RoomFlowPlan,
 } from "./flow-types";
 
-export const DEFAULT_LINK_CAPACITY = 800;
-export const DEFAULT_LINK_LOSS_RATIO = 0.03;
+/**
+ * link 传输模型参数 fallback — 唯一数值来源是 {@link CONFIG.economy.link}
+ * （capacity/lossRatio）。本名字仅作为函数默认参数的引用别名存在；
+ * 生产入口 flow-planner-system 已显式传 CONFIG 值。
+ */
+export const DEFAULT_LINK_CAPACITY: number = CONFIG.economy.link.capacity;
+export const DEFAULT_LINK_LOSS_RATIO: number = CONFIG.economy.link.lossRatio;
 
 /** Chebyshev 距离 — 与引擎 link cooldown 的度量一致。 */
 export function chebyshev(a: FlowPoint, b: FlowPoint): number {

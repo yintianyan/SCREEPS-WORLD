@@ -1,5 +1,7 @@
 /** 帝国议程 — 主动自治的短期目标层。 */
 
+import { CONFIG } from "../../config";
+
 export type AgendaInitiative = "recovery" | "defense-readiness" | "rcl-push" | "develop";
 
 export interface AgendaRoomInput {
@@ -22,12 +24,8 @@ export interface AgendaOptions {
   minDwell: number;
 }
 
-export const DEFAULT_AGENDA_OPTIONS: AgendaOptions = {
-  threatWindow: 3000,
-  rclPushStorage: 20000,
-  rclPushMaxPressure: 0.3,
-  minDwell: 200,
-};
+/** 生产默认值 — 唯一来源是 {@link CONFIG.agenda}（类型化投影）。生产入口 empire-strategy 已逐字段显式传 CONFIG。 */
+export const DEFAULT_AGENDA_OPTIONS: AgendaOptions = CONFIG.agenda;
 
 export interface AgendaInput {
   tick: number;

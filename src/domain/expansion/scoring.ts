@@ -1,5 +1,6 @@
 /** Candidate Evaluation (7-Factor) */
 
+import { CONFIG } from "../../config";
 import type { ExpansionCandidateV2, CandidateScoreBreakdown } from "./candidate";
 
 /** 评分选项（权重从 CONFIG 读取，初值 SPECULATION）。 */
@@ -31,25 +32,11 @@ export interface ScoringOptions {
   distanceFarScore: number;
 }
 
-export const DEFAULT_SCORING_OPTIONS: ScoringOptions = {
-  w1: 0.25,
-  // mineral 与 layoutFitness（恒 0.5 的常数项）各让 0.05 给 terrainFit。
-  w2: 0.05,
-  w3: 0.15,
-  w4: 0.15,
-  w5: 0.15,
-  w6: 0.1,
-  w7: 0.05,
-  w8: 0.15,
-  centerBonus: 0.1,
-  qualificationThreshold: 0.5,
-  twoSourceValue: 1.0,
-  oneSourceValue: 0.5,
-  distance1Score: 1.0,
-  distance2Score: 0.6,
-  distance3Score: 0.3,
-  distanceFarScore: 0.1,
-};
+/**
+ * 生产默认值 — 唯一来源是 {@link CONFIG.expansion.scoring}（类型化投影）。
+ * 权重语义见 ScoringOptions 字段注释；w2/w7 让分给 w8 的标定理由见 config 注释。
+ */
+export const DEFAULT_SCORING_OPTIONS: ScoringOptions = CONFIG.expansion.scoring;
 
 /** 评分输入。 */
 export interface ScoringInput {

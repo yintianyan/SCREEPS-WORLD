@@ -1,5 +1,6 @@
 /** Expansion Cost Model */
 
+import { CONFIG } from "../../config";
 import type { ExpansionCandidateV2 } from "./candidate";
 
 /** 扩张成本估算结果。 */
@@ -49,18 +50,12 @@ export interface CostModelOptions {
   travelLossPerHop: number;
 }
 
-export const DEFAULT_COST_OPTIONS: CostModelOptions = {
-  claimerBodyCost: 650,
-  pioneerWorkerBodyCost: 600,
-  pioneerBuilderBodyCost: 600,
-  pioneerWorkerCount: 2,
-  pioneerBuilderCount: 2,
-  spawnEnergyCost: 5000,
-  infrastructureBase: 3000,
-  bootstrapEnergyPerTickPerHop: 10,
-  bootstrapDuration: 5000,
-  travelLossPerHop: 5,
-};
+/**
+ * 生产默认值 — 唯一来源是 {@link CONFIG.expansion.costModel}（类型化投影）。
+ * 其中 pioneerWorkerCount/pioneerBuilderCount 与 CONFIG.expansion.pioneerWorkers/
+ * pioneerBuilders 共源：成本估算必须反映真实孵化编队（state-machine 消费方）。
+ */
+export const DEFAULT_COST_OPTIONS: CostModelOptions = CONFIG.expansion.costModel;
 
 /**
  * 估算扩张总成本（纯函数）。
