@@ -5,6 +5,8 @@ import type { TickContext } from "../../kernel/contracts";
 import { EventKind } from "../../kernel/event-log";
 import { bumpEnergyCounter, globalCache } from "../../kernel/global-cache";
 import { log } from "../../kernel/log";
+import { recordTransferObservation } from "../../kernel/observability";
+import { canTransferBetween } from "./terminal-connectivity";
 import { planEnergyAid, type RoomEnergyState } from "../../domain/economy/energy-logistics";
 import {
   getEnergyPolicy,
@@ -51,6 +53,20 @@ export function tryNukeSalvage(ctx: TickContext): void {
     const policy = getEnergyPolicyForStorage(snapshot.storage?.store);
     const plan = planSalvageShipment(resources, recipient.roomName, policy.terminalReserveFloor);
     if (!plan) continue;
+
+    // 跨房抢救须经 terminal node 链连通，否则 send 必失败 — 先拦，保留 terminal 冷却。
+    if (!canTransferBetween(snapshot.roomName, plan.to)) {
+      recordTransferObservation({
+        kind: "salvage",
+        from: snapshot.roomName,
+        to: plan.to,
+        ok: false,
+        blockedByConnection: true,
+        resourceType: plan.resourceType,
+        amount: plan.amount,
+      });
+      continue;
+    }
 
     const salvageResult = terminal.send(
       plan.resourceType as ResourceConstant,
@@ -125,6 +141,20 @@ export function tryEmpireEnergyAid(ctx: TickContext): void {
     minTransfer: CONFIG.energy.aidMinTransfer,
   });
   if (!plan) return;
+
+  // 非相邻房互济须有 active terminal node 链，不通则跳过（不占冷却、不登记错误出口票）。
+  if (!canTransferBetween(plan.from, plan.to)) {
+    recordTransferObservation({
+      kind: "energyAid",
+      from: plan.from,
+      to: plan.to,
+      ok: false,
+      blockedByConnection: true,
+      resourceType: RESOURCE_ENERGY,
+      amount: plan.amount,
+    });
+    return;
+  }
 
   const terminal = ctx.getSnapshot(plan.from)?.terminal;
   if (!terminal || terminal.cooldown > 0) return;
@@ -222,6 +252,20 @@ export function tryEmpireMineralAid(ctx: TickContext): void {
 
   const terminal = ctx.getSnapshot(plan.from)?.terminal;
   if (!terminal || terminal.cooldown > 0) return;
+
+  // 非相邻房矿物调拨须有 terminal node 链连通，不通则跳过（不登记出口需求、不占冷却）。
+  if (!canTransferBetween(plan.from, plan.to)) {
+    recordTransferObservation({
+      kind: "mineralAid",
+      from: plan.from,
+      to: plan.to,
+      ok: false,
+      blockedByConnection: true,
+      resourceType: plan.mineral,
+      amount: plan.amount,
+    });
+    return;
+  }
 
   // Phase B：terminal 现货不足时登记出口需求，让 distributor 从 storage 补货。
   // 旧实现直接 send，缺货时静默失败 → storage 里的矿物永远不会被搬到 terminal，

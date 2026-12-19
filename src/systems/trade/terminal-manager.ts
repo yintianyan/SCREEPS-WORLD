@@ -14,7 +14,9 @@ import { computeDynamicSellPrice } from "../../domain/industry/market-pricing";
 import { collectDemands, collectRoomDemands } from "../../domain/industry/procurement";
 import { ensureTradeLedger, type TradeLedger } from "../../domain/industry/trade-ledger";
 import { getEnergyPolicy, getEnergyPolicyForStorage } from "../../domain/economy/energy-policy";
+import { canTransferBetween } from "./terminal-connectivity";
 import { globalCache } from "../../kernel/global-cache";
+import { recordTransferObservation } from "../../kernel/observability";
 import type { TransportPlan } from "../../domain/logistics/transport-plan";
 import {
   buildRoomEconomicProfile,
@@ -593,6 +595,20 @@ function tryPlanDrivenSend(
       // Phase B：Plan 要的货在 storage 而不在 terminal → 登记出口需求，
       // 由 distributor 的 terminalExportLane 补齐（否则这条请求每轮静默失败）。
       recordExportNeed(snapshot.roomName, req.resource, req.amount - inTerminal, Game.time);
+      continue;
+    }
+
+    // 「长程物流改版」：跨房 send 须有 active terminal node 链连通；不通则试下一个请求。
+    if (!canTransferBetween(req.source.room, req.destination.room)) {
+      recordTransferObservation({
+        kind: "planDriven",
+        from: req.source.room,
+        to: req.destination.room,
+        ok: false,
+        blockedByConnection: true,
+        resourceType: req.resource,
+        amount: req.amount,
+      });
       continue;
     }
 

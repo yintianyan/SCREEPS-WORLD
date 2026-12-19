@@ -400,6 +400,10 @@ describe("systems 间值导入审计", () => {
     "systems/trade/terminal-manager.ts:systems/trade/terminal-market.ts",
     "systems/trade/terminal-manager.ts:systems/trade/terminal-selfaid.ts",
     "systems/trade/terminal-selfaid.ts:systems/trade/terminal-market.ts",
+    // terminal-connectivity：跨房 send/deal 的 Game.map 连通判定适配器，trade 三子模块共用
+    "systems/trade/terminal-market.ts:systems/trade/terminal-connectivity.ts",
+    "systems/trade/terminal-selfaid.ts:systems/trade/terminal-connectivity.ts",
+    "systems/trade/terminal-manager.ts:systems/trade/terminal-connectivity.ts",
     // expansion-manager 拆分出的子模块：manager 编排 Plan 消费/状态机/UOEM/自举车道
     "systems/empire/expansion-manager.ts:systems/empire/expansion/uoem-events.ts",
     "systems/empire/expansion-manager.ts:systems/empire/expansion/bootstrap-lane.ts",

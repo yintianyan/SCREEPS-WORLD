@@ -8,6 +8,7 @@ import { globalCache, bumpEnergyCounter } from "../../kernel/global-cache";
 import { recordDealObservation, settleDealCredits } from "../../kernel/observability";
 import { energyBuyAmount, energySellAmount } from "../../domain/economy/energy-logistics";
 import { getEnergyPolicyForStorage } from "../../domain/economy/energy-policy";
+import { canTransferBetween } from "./terminal-connectivity";
 import {
   getMineralDeficits,
   pickBestBuyOrder,
@@ -120,6 +121,29 @@ export function executeDeal(
       : order.type === ORDER_SELL
         ? -amount * order.price
         : undefined;
+  // 「长程物流改版」：非相邻房之间的 deal 需要 active terminal node 链。
+  // 先于运费校验做连通预检，不通则不 deal（省 terminal 冷却与运费、不污染账目）。
+  if (!canTransferBetween(roomName, order.roomName)) {
+    recordDealObservation({
+      room: roomName,
+      channel,
+      ok: false,
+      reason: "no-connection",
+      orderId: order.id,
+      orderType: order.type,
+      resourceType: order.resourceType,
+      resourceBefore,
+      amount,
+      price: order.price,
+      counterparty: "unavailable",
+      fee: 0,
+      creditsBefore,
+      expectedCreditDelta: 0,
+      creditsAfter: creditsBefore,
+      accountCreditDelta: 0,
+    });
+    return false;
+  }
   const cost = Game.market.calcTransactionCost(amount, roomName, order.roomName);
   if (cost > terminal.store.getUsedCapacity(RESOURCE_ENERGY)) {
     recordDealObservation({

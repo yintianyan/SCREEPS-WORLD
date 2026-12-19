@@ -26,7 +26,7 @@ export interface DealObservation {
   room: string;
   channel: string;
   ok: boolean;
-  rc: number;
+  rc?: number;
   orderId: string;
   orderType?: "buy" | "sell";
   resourceType?: MarketResourceConstant;
@@ -39,6 +39,21 @@ export interface DealObservation {
   expectedCreditDelta?: number;
   creditsAfter?: number;
   accountCreditDelta?: number;
+  /** 阻断原因（纯观测，如 "no-connection"）；连通预检拦截时省略 rc，不臆造官方返回码。 */
+  reason?: string;
+  count: number;
+}
+
+export interface TransferObservation {
+  at: number;
+  kind: "salvage" | "energyAid" | "mineralAid" | "planDriven";
+  from: string;
+  to: string;
+  /** true=已执行；false=被连通闸拦下（未消耗 terminal 冷却/能量）。 */
+  ok: boolean;
+  blockedByConnection: boolean;
+  resourceType: string;
+  amount: number;
   count: number;
 }
 
@@ -86,12 +101,14 @@ export interface BusinessObservations {
   at: number;
   roles?: Record<string, RoleObservation>;
   deals?: Record<string, DealObservation>;
+  transfers?: Record<string, TransferObservation>;
   labs?: Record<string, LabObservation>;
   roads?: Record<string, RoadBuildObservation>;
 }
 
 const ROLE_CAP = 64;
 const DEAL_CAP = 32;
+const TRANSFER_CAP = 32;
 const LAB_CAP = 32;
 const ROAD_CAP = 64;
 
@@ -169,6 +186,19 @@ export function recordDealObservation(detail: Omit<DealObservation, "at" | "coun
     key,
     { ...detail, at: Game.time, count: (previous?.count ?? 0) + 1 },
     DEAL_CAP,
+  );
+}
+
+export function recordTransferObservation(detail: Omit<TransferObservation, "at" | "count">): void {
+  const obs = observations();
+  obs.at = Game.time;
+  const key = `${detail.kind}:${detail.from}→${detail.to}`;
+  const previous = obs.transfers?.[key];
+  obs.transfers = storeLast(
+    obs.transfers,
+    key,
+    { ...detail, at: Game.time, count: (previous?.count ?? 0) + 1 },
+    TRANSFER_CAP,
   );
 }
 
