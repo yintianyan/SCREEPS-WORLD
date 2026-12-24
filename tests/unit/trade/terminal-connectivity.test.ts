@@ -4,7 +4,10 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { executeDeal } from "../../../src/systems/trade/terminal-market";
-import { canTransferBetween } from "../../../src/systems/trade/terminal-connectivity";
+import {
+  canTransferBetween,
+  reachableFrom,
+} from "../../../src/systems/trade/terminal-connectivity";
 import { recordTransferObservation } from "../../../src/kernel/observability";
 import { resetGlobals } from "../../support/factories";
 
@@ -57,6 +60,20 @@ describe("canTransferBetween — 判定与回退", () => {
     g().Game.map.hasTerminalConnection = vi.fn((a: string, b: string) => a === b);
     expect(canTransferBetween("W1N1", "W1N2")).toBe(false);
     expect(canTransferBetween("W2N2", "W2N2")).toBe(true);
+  });
+});
+
+describe("reachableFrom — 选单绑定谓词", () => {
+  it("绑定本房后按引擎连通性判定", () => {
+    g().Game.map.hasTerminalConnection = vi.fn((a: string, b: string) => a === b);
+    const reach = reachableFrom("W1N1");
+    expect(reach("W1N1")).toBe(true);
+    expect(reach("W9N9")).toBe(false);
+  });
+
+  it("无 hasTerminalConnection（私服/mockup）时全放行，选单退回旧行为", () => {
+    const reach = reachableFrom("W1N1");
+    expect(reach("W40N40")).toBe(true);
   });
 });
 

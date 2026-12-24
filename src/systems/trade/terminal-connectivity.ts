@@ -18,3 +18,12 @@ export function canTransferBetween(from: string | undefined, to: string | undefi
   if (typeof hasConnection !== "function") return true;
   return hasConnection(from, to);
 }
+
+/**
+ * 绑定"本房"的可达谓词，供纯选单函数（pickBestBuyOrder / pickBestSellOrder /
+ * planEnergySale）注入：让"最优单"= "最优且可达单"，避免选中不可达单后整轮跳过、
+ * 漏掉次优可达单。注入式保持 domain 纯函数不变。
+ */
+export function reachableFrom(room: string | undefined): (roomName: string) => boolean {
+  return (roomName: string) => canTransferBetween(room, roomName);
+}

@@ -107,3 +107,66 @@ describe("terminal-policy — planEnergySale", () => {
     expect(plan?.fee).toBe(100);
   });
 });
+
+describe("terminal-policy — isReachable（terminal node 连通过滤）", () => {
+  // 仅 "home" 与本房可达；其余断链。
+  const reachable = (room: string) => room === "home";
+
+  it("pickBestSellOrder：跳过不可达的最优单，退回次优可达单", () => {
+    const best = pickBestSellOrder(
+      [
+        order({ id: "cheaper-unreach", price: 1, roomName: "far" }),
+        order({ id: "ok", price: 2, roomName: "home" }),
+      ],
+      10,
+      reachable,
+    );
+    expect(best?.id).toBe("ok");
+  });
+
+  it("pickBestBuyOrder：跳过不可达的最高出价单", () => {
+    const best = pickBestBuyOrder(
+      [
+        order({ id: "high-unreach", price: 5, roomName: "far" }),
+        order({ id: "low-reach", price: 2, roomName: "home" }),
+      ],
+      1,
+      reachable,
+    );
+    expect(best?.id).toBe("low-reach");
+  });
+
+  it("全不可达时返回 undefined（而非成交一张必败的单）", () => {
+    expect(
+      pickBestSellOrder([order({ price: 1, roomName: "far" })], 10, reachable),
+    ).toBeUndefined();
+    expect(pickBestBuyOrder([order({ price: 5, roomName: "far" })], 1, reachable)).toBeUndefined();
+  });
+
+  it("planEnergySale：只从可达房择优", () => {
+    const cost = (_a: number, room: string) => (room === "far" ? 900 : 0);
+    const plan = planEnergySale(
+      [
+        order({ id: "near-unreach", price: 3, roomName: "far2" }),
+        order({ id: "home", price: 2, roomName: "home" }),
+      ],
+      1000,
+      10_000,
+      0.01,
+      cost,
+      reachable,
+    );
+    expect(plan?.order.id).toBe("home");
+  });
+
+  it("不传 isReachable 时保持旧行为（全部候选）", () => {
+    const best = pickBestSellOrder(
+      [
+        order({ id: "cheaper", price: 1, roomName: "far" }),
+        order({ id: "pricier", price: 2, roomName: "home" }),
+      ],
+      10,
+    );
+    expect(best?.id).toBe("cheaper");
+  });
+});

@@ -42,15 +42,20 @@ export interface MarketOrderSummary {
   resourceType?: MarketResourceConstant;
 }
 
-/** 挑最优卖单：单价不超上限、价低优先、同价量大优先（一次 deal 吃满批量摊薄运费）。 */
+/**
+ * 挑最优卖单：单价不超上限、价低优先、同价量大优先（一次 deal 吃满批量摊薄运费）。
+ * isReachable（可选）：只从可达房中选最优（terminal node 连通性），缺省=全部可选。
+ */
 export function pickBestSellOrder(
   orders: readonly MarketOrderSummary[],
   maxPrice: number,
+  isReachable?: (roomName: string) => boolean,
 ): MarketOrderSummary | undefined {
   let best: MarketOrderSummary | undefined;
   for (const o of orders) {
     if (o.price > maxPrice) continue;
     if (o.amount <= 0 || !o.roomName) continue;
+    if (isReachable && !isReachable(o.roomName)) continue;
     if (!best || o.price < best.price || (o.price === best.price && o.amount > best.amount)) {
       best = o;
     }
@@ -58,15 +63,20 @@ export function pickBestSellOrder(
   return best;
 }
 
-/** 挑最优买单：单价不低于底线、价高优先、同价量大优先（卖出方向镜像）。 */
+/**
+ * 挑最优买单：单价不低于底线、价高优先、同价量大优先（卖出方向镜像）。
+ * isReachable（可选）：只从可达房中选最优（terminal node 连通性），缺省=全部可选。
+ */
 export function pickBestBuyOrder(
   orders: readonly MarketOrderSummary[],
   minPrice: number,
+  isReachable?: (roomName: string) => boolean,
 ): MarketOrderSummary | undefined {
   let best: MarketOrderSummary | undefined;
   for (const o of orders) {
     if (o.price < minPrice) continue;
     if (o.amount <= 0 || !o.roomName) continue;
+    if (isReachable && !isReachable(o.roomName)) continue;
     if (!best || o.price > best.price || (o.price === best.price && o.amount > best.amount)) {
       best = o;
     }
@@ -82,17 +92,22 @@ export interface EnergySalePlan {
   netPrice: number;
 }
 
-/** 按扣除能量运费后的实际出货量挑选买单；运费吃光货量时放弃成交。 */
+/**
+ * 按扣除能量运费后的实际出货量挑选买单；运费吃光货量时放弃成交。
+ * isReachable（可选）：只从可达房中选最优（terminal node 连通性），缺省=全部可选。
+ */
 export function planEnergySale(
   orders: readonly MarketOrderSummary[],
   requestedAmount: number,
   terminalEnergy: number,
   minPrice: number,
   transactionCost: (amount: number, roomName: string) => number,
+  isReachable?: (roomName: string) => boolean,
 ): EnergySalePlan | undefined {
   let best: EnergySalePlan | undefined;
   for (const order of orders) {
     if (order.price < minPrice || order.amount <= 0 || !order.roomName) continue;
+    if (isReachable && !isReachable(order.roomName)) continue;
     let amount = Math.min(requestedAmount, order.amount);
     if (amount <= 0) continue;
     let fee = transactionCost(amount, order.roomName);

@@ -8,7 +8,7 @@ import { globalCache, bumpEnergyCounter } from "../../kernel/global-cache";
 import { recordDealObservation, settleDealCredits } from "../../kernel/observability";
 import { energyBuyAmount, energySellAmount } from "../../domain/economy/energy-logistics";
 import { getEnergyPolicyForStorage } from "../../domain/economy/energy-policy";
-import { canTransferBetween } from "./terminal-connectivity";
+import { canTransferBetween, reachableFrom } from "./terminal-connectivity";
 import {
   getMineralDeficits,
   pickBestBuyOrder,
@@ -350,8 +350,13 @@ export function trySellSurplusEnergy(
     CONFIG.market.sellDiscount,
     CONFIG.energy.minEnergySellPrice,
   );
-  const plan = planEnergySale(orders, amount, held, minPrice, (quantity, roomName) =>
-    Game.market.calcTransactionCost(quantity, snapshot.roomName, roomName),
+  const plan = planEnergySale(
+    orders,
+    amount,
+    held,
+    minPrice,
+    (quantity, roomName) => Game.market.calcTransactionCost(quantity, snapshot.roomName, roomName),
+    reachableFrom(snapshot.roomName),
   );
   if (!plan) return false;
 
@@ -404,7 +409,7 @@ export function tryBuyCrisisEnergy(snapshot: RoomSnapshot, terminal: StructureTe
       CONFIG.market.maxDealAmount,
       affordable,
     );
-    const best = pickBestSellOrder(orders, maxPrice);
+    const best = pickBestSellOrder(orders, maxPrice, reachableFrom(snapshot.roomName));
     if (!best) {
       noteBuyNoMatch(ledger, snapshot.roomName, RESOURCE_ENERGY, maxPrice);
       return false;
@@ -456,6 +461,7 @@ export function trySellHomeMineral(snapshot: RoomSnapshot, terminal: StructureTe
       CONFIG.market.sellDiscount,
       CONFIG.market.fallbackMinSellPrice,
     ),
+    reachableFrom(snapshot.roomName),
   );
   if (!best) return false;
 
@@ -544,7 +550,7 @@ export function tryBuyDeficit(
         bucket.retryAfter = ctx.tick + CONFIG.market.interval * 3;
         continue;
       }
-      const best = pickBestSellOrder(orders, maxPrice);
+      const best = pickBestSellOrder(orders, maxPrice, reachableFrom(snapshot.roomName));
       if (!best) {
         // 「有需求、门禁价下一张单都没有」是这一路最常见的一次止步，也是唯一能区分
         // "门禁太紧" 与 "市场真没货" 的那个数（后者要看 buyBestAsk 有没有非零历史）。
@@ -613,7 +619,7 @@ export function tryBuyDeficit(
     bucket.retryAfter = ctx.tick + CONFIG.market.interval * 3;
     return false;
   }
-  const best = pickBestSellOrder(orders, maxPrice);
+  const best = pickBestSellOrder(orders, maxPrice, reachableFrom(snapshot.roomName));
   if (!best) {
     noteBuyNoMatch(ledger, snapshot.roomName, target.mineral, maxPrice);
     return false;
@@ -669,6 +675,7 @@ export function trySellSurplusCompound(
         CONFIG.market.sellDiscount,
         CONFIG.market.fallbackMinSellPrice,
       ),
+      reachableFrom(snapshot.roomName),
     );
     if (!best) continue;
 
@@ -717,6 +724,7 @@ export function trySellSurplusBattery(
       CONFIG.market.sellDiscount,
       CONFIG.market.fallbackMinBatterySellPrice,
     ),
+    reachableFrom(snapshot.roomName),
   );
   if (!best) return false;
 
@@ -763,6 +771,7 @@ export function trySellCommodity(snapshot: RoomSnapshot, terminal: StructureTerm
         CONFIG.market.sellDiscount,
         CONFIG.market.fallbackMinSellPrice,
       ),
+      reachableFrom(snapshot.roomName),
     );
     if (!best) continue;
 
@@ -810,6 +819,7 @@ export function tryBuyPower(snapshot: RoomSnapshot, terminal: StructureTerminal)
       CONFIG.market.buyPremium,
       CONFIG.market.fallbackPowerBuyMaxPrice,
     ),
+    reachableFrom(snapshot.roomName),
   );
   if (!best) return false;
 
@@ -850,6 +860,7 @@ export function tryBuyGhodium(snapshot: RoomSnapshot, terminal: StructureTermina
       CONFIG.market.buyPremium,
       CONFIG.nuker.fallbackGhodiumBuyMaxPrice,
     ),
+    reachableFrom(snapshot.roomName),
   );
   if (!best) return false;
 
