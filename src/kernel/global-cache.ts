@@ -543,6 +543,9 @@ export interface GlobalCache {
   obs?: import("./observability").BusinessObservations;
   /** 已接受、待下一拍结算信用的市场 deal（纯观测）。 */
   pendingDealCredits?: Record<string, import("./observability").PendingDealCredit>;
+  /** terminal 连通闸拦截累计（本 boot 进程内）；telemetry 每拍镜像到 Memory.kernel.stats.tradeBlocked。 */
+  tradeBlockedDeals?: number;
+  tradeBlockedTransfers?: number;
   /**Empire Logistics Health（logistics-planner 每 100t 写入）。
    * heap 存储 — global reset 丢失可接受。 */
   logisticsHealth?: import("../domain/logistics/logistics-health").LogisticsHealthResult;

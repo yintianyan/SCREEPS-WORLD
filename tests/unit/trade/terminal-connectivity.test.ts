@@ -77,6 +77,29 @@ describe("reachableFrom — 选单绑定谓词", () => {
   });
 });
 
+describe("连通拦截累计 — 供 telemetry 镜像到 Memory.kernel.stats.tradeBlocked", () => {
+  it("executeDeal 被 no-connection 拦下时累加 deals 计数", () => {
+    g().tradeBlockedDeals = 0;
+    g().Game.map.hasTerminalConnection = () => false;
+    executeDeal(order as any, 1000, terminalWith(5000), "W37S58");
+    expect(g().tradeBlockedDeals).toBe(1);
+  });
+
+  it("recordTransferObservation 阻断时累加 transfers 计数", () => {
+    g().tradeBlockedTransfers = 0;
+    recordTransferObservation({
+      kind: "energyAid",
+      from: "W37S58",
+      to: "W10N10",
+      ok: false,
+      blockedByConnection: true,
+      resourceType: RESOURCE_ENERGY,
+      amount: 4000,
+    });
+    expect(g().tradeBlockedTransfers).toBe(1);
+  });
+});
+
 describe("executeDeal — 连通闸", () => {
   it("断链时不 deal、不扣账、回执标记 no-connection", () => {
     g().Game.map.hasTerminalConnection = vi.fn(() => false);

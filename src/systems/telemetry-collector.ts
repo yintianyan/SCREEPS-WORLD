@@ -614,6 +614,13 @@ function sampleMemorySize(_tick: number): void {
       ...(g.tailDrop ?? freshTailDropStat()),
       flushTick: Game.time,
     };
+    // terminal 连通闸拦截累计（本 boot 进程内）：恒定写 ⇒ 键缺席严格等于该版码未上线，
+    // 于是「这次部署是否生效 / 拦了多少跨房交易」成为线上可读事实。纯观测，不参与决策。
+    (Memory.kernel.stats as any).tradeBlocked = {
+      deals: g.tradeBlockedDeals ?? 0,
+      transfers: g.tradeBlockedTransfers ?? 0,
+      flushTick: Game.time,
+    };
     if (g.systemBudgetEma instanceof Map && g.systemBudgetEma.size > 0) {
       // 留痕列＝**截断前**的标签数：EMA 榜只给前 10，读数人必须分得清「榜即全集」与
       // 「榜只是部分和」——否则「某标签不在榜上」会被误读成「它没有写者」。

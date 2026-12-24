@@ -187,6 +187,11 @@ export function recordDealObservation(detail: Omit<DealObservation, "at" | "coun
     { ...detail, at: Game.time, count: (previous?.count ?? 0) + 1 },
     DEAL_CAP,
   );
+  // 连通闸拦截累计 → telemetry 每拍镜像到 Memory.kernel.stats.tradeBlocked（线上可验证）。
+  if (detail.reason === "no-connection") {
+    const g = globalCache();
+    g.tradeBlockedDeals = (g.tradeBlockedDeals ?? 0) + 1;
+  }
 }
 
 export function recordTransferObservation(detail: Omit<TransferObservation, "at" | "count">): void {
@@ -200,6 +205,10 @@ export function recordTransferObservation(detail: Omit<TransferObservation, "at"
     { ...detail, at: Game.time, count: (previous?.count ?? 0) + 1 },
     TRANSFER_CAP,
   );
+  if (detail.blockedByConnection) {
+    const g = globalCache();
+    g.tradeBlockedTransfers = (g.tradeBlockedTransfers ?? 0) + 1;
+  }
 }
 
 export function settleDealCredits(): void {
